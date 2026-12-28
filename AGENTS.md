@@ -1,0 +1,30 @@
+# Oxidation
+
+Rust tower-defense where the enemy is corrosion itself. Workspace:
+
+- `sim/` — `oxidation-sim`: pure deterministic sim (no rendering deps). Fixed
+  30 Hz `Sim::tick()`. Public API is frozen in `sim/src/sim.rs` + `types.rs`.
+- `src/` — macroquad app: input/render/UI, drives the sim.
+- `data/*.ron` — towers/enemies/waves, loaded via `include_str!` (WASM-safe).
+
+## Commands
+
+- Sim tests: `cargo test -p oxidation-sim`
+- Build/run native: `cargo run --release`
+- WASM: `./build-wasm.sh` then serve `dist/` (e.g. `python3 -m http.server -d dist`)
+- Headless smoke test: `xvfb-run -a cargo run --release`
+
+## Conventions
+
+- Sim must stay deterministic: the in-house `Rng` (xoshiro256**) in sim.rs is
+  the only randomness source — no `rand` crate (keeps saves serializable and
+  wasm free of getrandom), no `Instant`/`SystemTime`.
+- Sim internals may be refactored freely; the `Sim` method signatures and the
+  public types in `types.rs`/`content.rs` are the app contract.
+- Two modes via `Side::{Defender, Attacker}`: defender builds against waves;
+  attacker spends CP (income scales with corrosion coverage) to send squads
+  against an auto-built AI fortress. Victory = `Phase::Won`.
+- Persistence: `Sim::save()/restore()` (RON, SAVE_VERSION in sim.rs). App-side
+  `src/storage.rs` writes localStorage on wasm (miniquad plugin in index.html)
+  and `oxidation-save.ron` on native. Autosave is dirty-flag + 10s periodic;
+  finished runs (Lost/Won) wipe the save.

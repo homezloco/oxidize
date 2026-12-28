@@ -1,0 +1,15 @@
+[package]
+name = "oxidation"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+oxidation-sim = { path = "sim" }
+macroquad = "0.4"
+
+[workspace]
+members = ["sim"]
+
+[profile.release]
+opt-level = 3
+lto = true

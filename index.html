@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" type="image/png" href="favicon.png">
+    <title>Oxidation</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background: #0d0f14;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="glcanvas" tabindex="1"></canvas>
+    <!-- mq_js_bundle.js runs in strict mode but assigns `register_plugin`
+         as an implicit global; declaring it here keeps the assignment legal -->
+    <script>var register_plugin;</script>
+    <script src="mq_js_bundle.js"></script>
+    <script>
+        // localStorage persistence plugin; env fns called from src/storage.rs
+        plugins.push({
+            name: "oxidation_save",
+            version: 1,
+            register_plugin: function (importObject) {
+                importObject.env.oxidation_save = function (ptr, len) {
+                    try {
+                        var s = new TextDecoder().decode(
+                            new Uint8Array(wasm_memory.buffer, ptr, len));
+                        localStorage.setItem("oxidation_save", s);
+                    } catch (e) {}
+                };
+                importObject.env.oxidation_load = function (buf, cap) {
+                    try {
+                        var s = localStorage.getItem("oxidation_save");
+                        if (!s) return 0;
+                        var bytes = new TextEncoder().encode(s);
+                        var n = Math.min(bytes.length, cap);
+                        new Uint8Array(wasm_memory.buffer, buf, n)
+                            .set(bytes.subarray(0, n));
+                        return n;
+                    } catch (e) { return 0; }
+                };
+                importObject.env.oxidation_clear = function () {
+                    try { localStorage.removeItem("oxidation_save"); } catch (e) {}
+                };
+            },
+        });
+    </script>
+    <script>load("oxidation.wasm");</script>
+</body>
+</html>
