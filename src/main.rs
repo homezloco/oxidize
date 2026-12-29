@@ -395,6 +395,9 @@ async fn main() {
     let mut best_wave = storage::load("best")
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
+    // Input probe on the mode select: counts the presses the wasm side sees
+    // and marks the last spot — evidence on WebViews with odd input.
+    let mut probe = (0u32, Vec2::ZERO);
 
     loop {
         let Some(a) = app.as_mut() else {
@@ -404,6 +407,7 @@ async fn main() {
             // mobile WebViews — only via the JS tap queue.
             let mut menu_touch = false;
             for p in collect_presses(&mut menu_touch) {
+                probe = (probe.0 + 1, p);
                 match ui::mode_select_choice_at(p) {
                     Some('R') => app = Some(App::new_attacker(content.clone(), next_seed())),
                     Some(_) => app = Some(App::new(content.clone(), next_seed())),
@@ -414,6 +418,16 @@ async fn main() {
                 if let Some(a) = app.as_mut() {
                     a.touch_ui = true;
                 }
+            }
+            draw_text(
+                &format!("presses: {}", probe.0),
+                12.0,
+                screen_height() - 20.0,
+                20.0,
+                Color::new(0.45, 0.5, 0.55, 1.0),
+            );
+            if probe.0 > 0 {
+                draw_circle(probe.1.x, probe.1.y, 14.0, Color::new(0.9, 0.75, 0.2, 0.8));
             }
             if is_key_pressed(KeyCode::D) {
                 app = Some(App::new(content.clone(), next_seed()));
