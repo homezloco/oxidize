@@ -26,6 +26,7 @@ const DT: f32 = sim::DT;
 #[link(wasm_import_module = "env")]
 extern "C" {
     fn oxidation_max_touch_points() -> f64;
+    fn oxidation_take_tap(x: *mut f32, y: *mut f32) -> i32;
 }
 
 fn touch_capable() -> bool {
@@ -35,6 +36,62 @@ fn touch_capable() -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     false
+}
+
+/// True once real DOM touch events have been observed — engines that emit
+/// them also emit pointerdown, so the JS tap queue is then pure duplication
+/// and gets ignored permanently.
+static REAL_TOUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// get_time() of the last mouse/touch press seen, for deduping queue taps.
+static LAST_PRESS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Taps captured by the index.html pointerdown/click listeners — the
+/// fallback channel for WebViews that emit neither touch nor mouse events.
+fn drain_taps() -> Vec<Vec2> {
+    #[allow(unused_mut)] // mutated only in the wasm cfg block
+    let mut out = Vec::new();
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        let (mut x, mut y) = (0.0f32, 0.0f32);
+        while oxidation_take_tap(&mut x, &mut y) != 0 {
+            out.push(vec2(x, y));
+        }
+    }
+    out
+}
+
+/// All presses this frame: real mouse clicks, real touches, and — only when
+/// neither has fired recently — the JS tap queue (the only channel some
+/// mobile WebViews provide). Sets `*touch_ui` when touch-capable input is
+/// seen.
+fn collect_presses(touch_ui: &mut bool) -> Vec<Vec2> {
+    use std::sync::atomic::Ordering;
+    let now = get_time();
+    let mut presses = Vec::new();
+    if is_mouse_button_pressed(MouseButton::Left) {
+        let (mx, my) = mouse_position();
+        presses.push(vec2(mx, my));
+        LAST_PRESS.store(now.to_bits(), Ordering::SeqCst);
+    }
+    let ts = touches();
+    if !ts.is_empty() {
+        *touch_ui = true;
+        REAL_TOUCH.store(true, Ordering::SeqCst);
+    }
+    for t in ts {
+        if t.phase == TouchPhase::Started {
+            presses.push(t.position);
+            LAST_PRESS.store(now.to_bits(), Ordering::SeqCst);
+        }
+    }
+    let queued = drain_taps();
+    let last = f64::from_bits(LAST_PRESS.load(Ordering::SeqCst));
+    let recent_press = last > 0.0 && now - last < 0.25;
+    if !REAL_TOUCH.load(Ordering::SeqCst) && !recent_press && !queued.is_empty() {
+        *touch_ui = true;
+        presses.extend(queued);
+    }
+    presses
 }
 
 fn window_conf() -> Conf {
@@ -203,19 +260,9 @@ fn handle_input(app: &mut App, v: &View) {
         app.sim.debug_spawn(EnemyKind::Mite, 200);
     }
 
-    // Press positions this frame: mouse click plus fresh touch taps.
-    // Seeing any touch at all flips the app into touch UI.
-    let mut presses: Vec<Vec2> = Vec::new();
-    if is_mouse_button_pressed(MouseButton::Left) {
-        let (mx, my) = mouse_position();
-        presses.push(vec2(mx, my));
-    }
-    for t in touches() {
-        app.touch_ui = true;
-        if t.phase == TouchPhase::Started {
-            presses.push(t.position);
-        }
-    }
+    // Press positions this frame: mouse, real touches, or the JS tap
+    // queue (WebViews that emit neither).
+    let presses = collect_presses(&mut app.touch_ui);
     for p in presses {
         // Sidebar palette rows are tappable for both sides.
         if p.x >= v.sidebar_x {
@@ -353,30 +400,19 @@ async fn main() {
         let Some(a) = app.as_mut() else {
             clear_background(Color::new(0.05, 0.06, 0.08, 1.0));
             ui::draw_mode_select(best_wave);
-            // Some mobile WebViews deliver a tap only as a mouse click, so
-            // both count — without this the mode select never sees them.
-            let tapped = touches().iter().any(|t| t.phase == TouchPhase::Started);
-            let pressed = touches()
-                .iter()
-                .find_map(|t| (t.phase == TouchPhase::Started).then_some(t.position))
-                .or_else(|| {
-                    is_mouse_button_pressed(MouseButton::Left).then(|| {
-                        let (x, y) = mouse_position();
-                        Vec2::new(x, y)
-                    })
-                });
-            if let Some(p) = pressed {
+            // Taps may arrive as touches, mouse clicks, or — in some
+            // mobile WebViews — only via the JS tap queue.
+            let mut menu_touch = false;
+            for p in collect_presses(&mut menu_touch) {
                 match ui::mode_select_choice_at(p) {
                     Some('R') => app = Some(App::new_attacker(content.clone(), next_seed())),
                     Some(_) => app = Some(App::new(content.clone(), next_seed())),
                     None => {}
                 }
-                // A real tap started this run — show the touch verb bar
+                // A tap started this run — show the touch verb bar
                 // immediately rather than on the first in-game tap.
-                if tapped {
-                    if let Some(a) = app.as_mut() {
-                        a.touch_ui = true;
-                    }
+                if let Some(a) = app.as_mut() {
+                    a.touch_ui = true;
                 }
             }
             if is_key_pressed(KeyCode::D) {
@@ -390,8 +426,9 @@ async fn main() {
 
         // Victory or defeat: ENTER (or any tap in touch UI) wipes the save
         // and returns to mode select.
-        let tap = touches().iter().any(|t| t.phase == TouchPhase::Started)
-            || is_mouse_button_pressed(MouseButton::Left);
+        let mut end_touch = a.touch_ui;
+        let tap = !collect_presses(&mut end_touch).is_empty();
+        a.touch_ui = end_touch;
         if matches!(a.sim.phase(), Phase::Lost | Phase::Won)
             && (is_key_pressed(KeyCode::Enter) || (a.touch_ui && tap))
         {

@@ -74,8 +74,42 @@
                 importObject.env.oxidation_max_touch_points = function () {
                     return navigator.maxTouchPoints || 0;
                 };
+                // Pop one queued tap (canvas-space px) into *x/*y; 0 if empty.
+                importObject.env.oxidation_take_tap = function (xp, yp) {
+                    var t = window.__tap_queue.shift();
+                    if (!t) return 0;
+                    new Float32Array(wasm_memory.buffer, xp, 4)[0] = t[0];
+                    new Float32Array(wasm_memory.buffer, yp, 4)[0] = t[1];
+                    return 1;
+                };
             },
         });
+    </script>
+    <script>
+        // Catch-all tap queue for mobile WebViews that deliver taps as
+        // pointerdown/click instead of touchstart (whose preventDefault in
+        // mq_js_bundle also suppresses the synthesized mousedown). Rust
+        // drains this via env.oxidation_take_tap every frame.
+        window.__tap_queue = [];
+        (function () {
+            var cvs = document.getElementById("glcanvas");
+            var lastPointer = 0;
+            function push(clientX, clientY) {
+                if (window.__tap_queue.length >= 32) return;
+                var r = cvs.getBoundingClientRect();
+                var dpr = window.devicePixelRatio || 1;
+                window.__tap_queue.push([
+                    (clientX - r.left) * dpr, (clientY - r.top) * dpr]);
+            }
+            cvs.addEventListener("pointerdown", function (e) {
+                lastPointer = Date.now();
+                push(e.clientX, e.clientY);
+            }, { passive: true });
+            cvs.addEventListener("click", function (e) {
+                // Skip if a pointerdown already queued this same tap.
+                if (Date.now() - lastPointer > 400) push(e.clientX, e.clientY);
+            }, { passive: true });
+        })();
     </script>
     <script>load("oxidation.wasm");</script>
 </body>
