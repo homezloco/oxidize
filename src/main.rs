@@ -68,19 +68,28 @@ fn collect_presses(touch_ui: &mut bool) -> Vec<Vec2> {
     use std::sync::atomic::Ordering;
     let now = get_time();
     let mut presses = Vec::new();
-    if is_mouse_button_pressed(MouseButton::Left) {
-        let (mx, my) = mouse_position();
-        presses.push(vec2(mx, my));
-        LAST_PRESS.store(now.to_bits(), Ordering::SeqCst);
-    }
     let ts = touches();
     if !ts.is_empty() {
         *touch_ui = true;
         REAL_TOUCH.store(true, Ordering::SeqCst);
     }
+    // A starting touch also fires is_mouse_button_pressed via
+    // simulate_mouse_with_touch — with a stale position — so skip the mouse
+    // path whenever a touch just began.
+    let touch_started = ts.iter().any(|t| t.phase == TouchPhase::Started);
+    if is_mouse_button_pressed(MouseButton::Left) && !touch_started {
+        let (mx, my) = mouse_position();
+        presses.push(vec2(mx, my));
+        LAST_PRESS.store(now.to_bits(), Ordering::SeqCst);
+    }
+    // touches() and the JS tap queue report device pixels, while the whole
+    // game lives in logical space (screen_*/mouse_position divide by
+    // dpi_scale). On a dpr>1 phone an unscaled touch lands dpi_scale times
+    // too far down-right.
+    let scale = screen_dpi_scale();
     for t in ts {
         if t.phase == TouchPhase::Started {
-            presses.push(t.position);
+            presses.push(t.position / scale);
             LAST_PRESS.store(now.to_bits(), Ordering::SeqCst);
         }
     }
@@ -89,7 +98,7 @@ fn collect_presses(touch_ui: &mut bool) -> Vec<Vec2> {
     let recent_press = last > 0.0 && now - last < 0.25;
     if !REAL_TOUCH.load(Ordering::SeqCst) && !recent_press && !queued.is_empty() {
         *touch_ui = true;
-        presses.extend(queued);
+        presses.extend(queued.into_iter().map(|p| p / scale));
     }
     presses
 }
