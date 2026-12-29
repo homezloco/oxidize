@@ -429,10 +429,18 @@ async fn main() {
                 }
             }
             draw_text(
-                &format!("presses: {}", probe.0),
+                &format!(
+                    "presses: {}  {}x{} dpr {:.2}  last {:.0},{:.0}",
+                    probe.0,
+                    screen_width() as u32,
+                    screen_height() as u32,
+                    screen_dpi_scale(),
+                    probe.1.x,
+                    probe.1.y,
+                ),
                 12.0,
                 screen_height() - 20.0,
-                20.0,
+                18.0,
                 Color::new(0.45, 0.5, 0.55, 1.0),
             );
             if probe.0 > 0 {
