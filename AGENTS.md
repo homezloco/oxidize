@@ -37,3 +37,8 @@ Rust tower-defense where the enemy is corrosion itself. Workspace:
 - Audio: `src/sound.rs` synthesizes WAVs procedurally at startup (no assets)
   and maps SimEvents to throttled `play_sound` calls.
 - Keys: P pause, G speed 1x/2x/3x, K debug-drops a 200-mite stress swarm.
+- Touch: first `touches()` event flips `App::touch_ui` — bigger palette
+  rows, an on-screen verb bar (BUILD/DEMOL/REPAIR/UPGR/WAVE/II/speed/MENU
+  via `ui::touch_buttons`/`touch_action_at`), tap-to-continue overlays, and
+  `app.verb` selects the tap verb (keyboard X/R/E chords still override).
+  Narrow screens (<700px) give the sidebar 55% instead of 75%.

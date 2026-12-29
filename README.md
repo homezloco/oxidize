@@ -38,6 +38,18 @@ Two ways to play, chosen on the title screen when starting a fresh run:
 Structures upgrade to **level 3** (`E` + click): +50% stats, +60% integrity,
 +10% range per level.
 
+## Touch / mobile
+
+The game detects touch input automatically and switches to a touch UI:
+
+- Palette rows get taller tap targets; the sidebar widens on portrait phones
+- A **verb bar** appears at the bottom of the map: `BUILD` / `DEMOL` /
+  `REPAIR` / `UPGR` pick the tap verb, plus `WAVE`, pause, speed and `MENU`
+  buttons
+- Title-screen options and end screens are tappable
+- The page disables pull-to-refresh, pinch-zoom and text selection over the
+  canvas; playable standalone when added to the home screen
+
 ## Controls
 
 | Input                | Defender                            | Attacker ("Be the Rust")            |

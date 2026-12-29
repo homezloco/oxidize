@@ -83,7 +83,11 @@ pub struct View {
 
 impl View {
     pub fn new(g: &Grid) -> View {
-        let sidebar_x = screen_width() * 0.75;
+        // On narrow (portrait phone) screens the sidebar needs a bigger
+        // share or its text doesn't fit; landscape keeps the 75/25 split.
+        let sw = screen_width();
+        let sidebar_frac = if sw < 700.0 { 0.55 } else { 0.75 };
+        let sidebar_x = sw * sidebar_frac;
         let tile_px = (sidebar_x / g.width as f32).min(screen_height() / g.height as f32);
         let map_px = vec2(g.width as f32 * tile_px, g.height as f32 * tile_px);
         let origin = vec2(

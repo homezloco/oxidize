@@ -47,6 +47,16 @@ pub enum PaletteEntry {
     Squad(EnemyKind),
 }
 
+/// Which build verb a tap applies in defender mode. On desktop the X/R/E
+/// chord keys override this per click; on touch it's set by the verb bar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TouchVerb {
+    Place,
+    Demolish,
+    Repair,
+    Upgrade,
+}
+
 pub struct App {
     pub sim: Sim,
     pub content: Content,
@@ -68,6 +78,13 @@ pub struct App {
     pub speed: f32,
     /// Highest defender wave cleared ever (synced from main for the end overlay).
     pub best_wave: u32,
+    /// True once any touch input is seen — enables the on-screen verb bar,
+    /// bigger palette rows, and tap-to-continue on overlays.
+    pub touch_ui: bool,
+    /// The verb the touch bar applies to map taps (defender mode).
+    pub verb: TouchVerb,
+    /// Set by the MENU touch button; the main loop performs the quit.
+    pub want_quit: bool,
 }
 
 impl App {
@@ -93,6 +110,9 @@ impl App {
             paused: false,
             speed: 1.0,
             best_wave: 0,
+            touch_ui: false,
+            verb: TouchVerb::Place,
+            want_quit: false,
         }
     }
 
@@ -165,13 +185,38 @@ fn handle_input(app: &mut App, v: &View) {
         app.sim.debug_spawn(EnemyKind::Mite, 200);
     }
 
-    // Sidebar palette rows are clickable for both sides.
-    let (mx, my) = mouse_position();
-    if is_mouse_button_pressed(MouseButton::Left) && mx >= v.sidebar_x {
-        if let Some(entry) = ui::palette_entry_at(app, v, vec2(mx, my)) {
-            toggle(app, entry);
+    // Press positions this frame: mouse click plus fresh touch taps.
+    // Seeing any touch at all flips the app into touch UI.
+    let mut presses: Vec<Vec2> = Vec::new();
+    if is_mouse_button_pressed(MouseButton::Left) {
+        let (mx, my) = mouse_position();
+        presses.push(vec2(mx, my));
+    }
+    for t in touches() {
+        app.touch_ui = true;
+        if t.phase == TouchPhase::Started {
+            presses.push(t.position);
         }
-        return;
+    }
+    for p in presses {
+        // Sidebar palette rows are tappable for both sides.
+        if p.x >= v.sidebar_x {
+            if let Some(entry) = ui::palette_entry_at(app, v, p) {
+                toggle(app, entry);
+            }
+            continue;
+        }
+        // On-screen verb/transport buttons (touch UI only).
+        if app.touch_ui {
+            if let Some(act) = ui::touch_action_at(app, p) {
+                apply_touch_action(app, act);
+                continue;
+            }
+        }
+        match app.sim.side() {
+            Side::Defender => defender_press(app, v, p),
+            Side::Attacker => attacker_press(app, v, p),
+        }
     }
 
     match app.sim.side() {
@@ -180,8 +225,73 @@ fn handle_input(app: &mut App, v: &View) {
     }
 }
 
+/// One defender verb from the touch bar.
+fn apply_touch_action(app: &mut App, act: ui::TouchAction) {
+    match act {
+        ui::TouchAction::Verb(verb) => app.verb = verb,
+        ui::TouchAction::StartWave => {
+            if app.sim.phase() == Phase::Build {
+                app.sim.start_wave();
+                app.dirty = true;
+            }
+        }
+        ui::TouchAction::Pause => app.paused = !app.paused,
+        ui::TouchAction::Speed => {
+            app.speed = if app.speed >= 3.0 {
+                1.0
+            } else {
+                app.speed + 1.0
+            };
+        }
+        ui::TouchAction::Quit => app.want_quit = true,
+    }
+}
+
+/// A press on the defender map: keyboard chords (X/R/E held) win, then the
+/// touch verb bar's mode, defaulting to placing the selected structure.
+fn defender_press(app: &mut App, v: &View, p: Vec2) {
+    let tile = v.px_to_tile(p);
+    // Held chord keys win; otherwise the touch verb bar's mode applies.
+    let verb = if is_key_down(KeyCode::X) {
+        TouchVerb::Demolish
+    } else if is_key_down(KeyCode::R) {
+        TouchVerb::Repair
+    } else if is_key_down(KeyCode::E) {
+        TouchVerb::Upgrade
+    } else {
+        app.verb
+    };
+    match verb {
+        TouchVerb::Demolish => app.dirty |= app.sim.demolish(tile).is_some(),
+        TouchVerb::Repair => app.dirty |= app.sim.repair(tile),
+        TouchVerb::Upgrade => app.dirty |= app.sim.upgrade(tile),
+        TouchVerb::Place => {
+            if let Some(PaletteEntry::Build(kind)) = app.selected {
+                app.dirty |= app.sim.place(kind, tile).is_ok();
+            }
+        }
+    }
+}
+
+/// A press on the attacker map: send the selected squad from an edge tile.
+fn attacker_press(app: &mut App, v: &View, p: Vec2) {
+    let tile = v.px_to_tile(p);
+    if let Some(PaletteEntry::Squad(kind)) = app.selected {
+        if app.sim.spawn_squad(kind, tile) {
+            app.dirty = true;
+            app.particles.deploy_ring(tile.center());
+        } else if !app.sim.grid().spawn_tiles.contains(&tile) {
+            app.particles.banner("DEPLOY FROM THE EDGE");
+        } else {
+            let cost = app.sim.content().enemy(kind).spawn_cost;
+            app.particles
+                .banner(format!("NEED {cost} CP — corrode more tiles"));
+        }
+    }
+}
+
 /// Build phase verbs: place / demolish / repair / start wave.
-fn defender_input(app: &mut App, v: &View) {
+fn defender_input(app: &mut App, _v: &View) {
     for (i, &key) in DIGIT_KEYS.iter().enumerate() {
         if i >= app.build_kinds.len() {
             break;
@@ -194,47 +304,16 @@ fn defender_input(app: &mut App, v: &View) {
         app.sim.start_wave();
         app.dirty = true;
     }
-
-    // LMB places, X+LMB demolishes, R+LMB repairs. Ignore the sidebar.
-    let (mx, my) = mouse_position();
-    if is_mouse_button_pressed(MouseButton::Left) && mx < v.sidebar_x {
-        let tile = v.px_to_tile(vec2(mx, my));
-        if is_key_down(KeyCode::X) {
-            app.dirty |= app.sim.demolish(tile).is_some();
-        } else if is_key_down(KeyCode::R) {
-            app.dirty |= app.sim.repair(tile);
-        } else if is_key_down(KeyCode::E) {
-            app.dirty |= app.sim.upgrade(tile);
-        } else if let Some(PaletteEntry::Build(kind)) = app.selected {
-            app.dirty |= app.sim.place(kind, tile).is_ok();
-        }
-    }
 }
 
 /// Assault verbs: pick a squad, send it from a spawn (edge) tile.
-fn attacker_input(app: &mut App, v: &View) {
+fn attacker_input(app: &mut App, _v: &View) {
     for (i, &key) in DIGIT_KEYS.iter().enumerate() {
         if i >= app.squad_kinds.len() {
             break;
         }
         if is_key_pressed(key) {
             toggle(app, PaletteEntry::Squad(app.squad_kinds[i]));
-        }
-    }
-    let (mx, my) = mouse_position();
-    if is_mouse_button_pressed(MouseButton::Left) && mx < v.sidebar_x {
-        let tile = v.px_to_tile(vec2(mx, my));
-        if let Some(PaletteEntry::Squad(kind)) = app.selected {
-            if app.sim.spawn_squad(kind, tile) {
-                app.dirty = true;
-                app.particles.deploy_ring(tile.center());
-            } else if !app.sim.grid().spawn_tiles.contains(&tile) {
-                app.particles.banner("DEPLOY FROM THE EDGE");
-            } else {
-                let cost = app.sim.content().enemy(kind).spawn_cost;
-                app.particles
-                    .banner(format!("NEED {cost} CP — corrode more tiles"));
-            }
         }
     }
 }
@@ -256,6 +335,20 @@ async fn main() {
         let Some(a) = app.as_mut() else {
             clear_background(Color::new(0.05, 0.06, 0.08, 1.0));
             ui::draw_mode_select(best_wave);
+            for t in touches() {
+                if t.phase == TouchPhase::Started {
+                    match ui::mode_select_choice_at(t.position) {
+                        Some('R') => app = Some(App::new_attacker(content.clone(), next_seed())),
+                        Some(_) => app = Some(App::new(content.clone(), next_seed())),
+                        None => {}
+                    }
+                    // A tap started this run — show the touch verb bar
+                    // immediately rather than on the first in-game tap.
+                    if let Some(a) = app.as_mut() {
+                        a.touch_ui = true;
+                    }
+                }
+            }
             if is_key_pressed(KeyCode::D) {
                 app = Some(App::new(content.clone(), next_seed()));
             } else if is_key_pressed(KeyCode::R) {
@@ -265,8 +358,12 @@ async fn main() {
             continue;
         };
 
-        // Victory or defeat: ENTER wipes the save and returns to mode select.
-        if matches!(a.sim.phase(), Phase::Lost | Phase::Won) && is_key_pressed(KeyCode::Enter) {
+        // Victory or defeat: ENTER (or any tap in touch UI) wipes the save
+        // and returns to mode select.
+        let tap = touches().iter().any(|t| t.phase == TouchPhase::Started);
+        if matches!(a.sim.phase(), Phase::Lost | Phase::Won)
+            && (is_key_pressed(KeyCode::Enter) || (a.touch_ui && tap))
+        {
             storage::clear("save");
             app = None;
             continue;
@@ -274,7 +371,7 @@ async fn main() {
 
         // Q abandons the current run (wiping its save) and returns to the
         // mode-select screen — the only way to switch sides mid-run.
-        if is_key_pressed(KeyCode::Q) {
+        if is_key_pressed(KeyCode::Q) || a.want_quit {
             storage::clear("save");
             app = None;
             continue;

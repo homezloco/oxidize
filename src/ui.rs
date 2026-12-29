@@ -5,13 +5,22 @@ use macroquad::prelude::*;
 use oxidation_sim::{Phase, Side};
 
 use crate::render::{enemy_color, lerp_color, structure_color, View};
-use crate::{App, PaletteEntry};
+use crate::{App, PaletteEntry, TouchVerb};
 
 const SIDEBAR_BG: Color = Color::new(0.08, 0.09, 0.11, 1.0);
 const EDGE: Color = Color::new(0.25, 0.27, 0.32, 1.0);
 const DIM: Color = Color::new(0.45, 0.47, 0.52, 1.0);
 const SELECT_BG: Color = Color::new(0.9, 0.75, 0.3, 0.16);
 const RUST_ORANGE: Color = Color::new(0.85, 0.4, 0.15, 1.0);
+
+/// Palette row pitch — taller on touch so fingers hit reliably.
+fn row_h(app: &App) -> f32 {
+    if app.touch_ui {
+        42.0
+    } else {
+        30.0
+    }
+}
 
 fn bar(x: f32, y: f32, w: f32, h: f32, frac: f32, c: Color) {
     draw_rectangle(x, y, w, h, Color::new(0.02, 0.02, 0.03, 0.9));
@@ -142,7 +151,7 @@ fn draw_sidebar(app: &App, v: &View) {
                     &format!("{}  {}", i + 1, def.name),
                     def.cost,
                 );
-                y += 30.0;
+                y += row_h(app);
             }
         }
         Side::Attacker => {
@@ -163,7 +172,7 @@ fn draw_sidebar(app: &App, v: &View) {
                     &format!("{}  {}  x{}", i + 1, def.name, def.squad_count),
                     def.spawn_cost,
                 );
-                y += 30.0;
+                y += row_h(app);
             }
         }
     }
@@ -188,19 +197,33 @@ fn draw_sidebar(app: &App, v: &View) {
     }
 
     // Controls cheatsheet pinned near the bottom.
-    let hints: &[&str] = match app.sim.side() {
-        Side::Defender => &[
-            "1-7 or click select   LMB place",
-            "X demolish  R repair  E upgrade",
-            "SPACE wave  P pause  G speed",
-            "F flow  K swarm  Q menu",
-        ],
-        Side::Attacker => &[
-            "1-5 or click select   LMB send squad",
-            "deploy on glowing edge tiles",
-            "P pause  G speed  F flow  K swarm",
-            "ESC deselect  Q menu",
-        ],
+    let hints: &[&str] = if app.touch_ui {
+        match app.sim.side() {
+            Side::Defender => &[
+                "tap a row to select, tap map to act",
+                "verb bar: build / demol / repair / upgr",
+                "WAVE starts the next wave",
+            ],
+            Side::Attacker => &[
+                "tap a squad, tap a glowing edge tile",
+                "verb bar: pause / speed / menu",
+            ],
+        }
+    } else {
+        match app.sim.side() {
+            Side::Defender => &[
+                "1-7 or click select   LMB place",
+                "X demolish  R repair  E upgrade",
+                "SPACE wave  P pause  G speed",
+                "F flow  K swarm  Q menu",
+            ],
+            Side::Attacker => &[
+                "1-5 or click select   LMB send squad",
+                "deploy on glowing edge tiles",
+                "P pause  G speed  F flow  K swarm",
+                "ESC deselect  Q menu",
+            ],
+        }
     };
     let mut hy = sh - 20.0 - hints.len() as f32 * 22.0;
     for h in hints {
@@ -230,9 +253,10 @@ pub fn palette_entry_at(app: &App, v: &View, p: Vec2) -> Option<PaletteEntry> {
     if p.x < x - 6.0 || p.x > x + w + 6.0 {
         return None;
     }
+    let pitch = row_h(app);
     let off = p.y - (palette_origin(app) - 16.0);
-    let i = (off / 30.0).floor();
-    if i < 0.0 || off - i * 30.0 > 26.0 {
+    let i = (off / pitch).floor();
+    if i < 0.0 || off - i * pitch > pitch - 4.0 {
         return None;
     }
     match app.sim.side() {
@@ -310,7 +334,11 @@ fn draw_end_overlay(app: &App) {
                 Color::new(0.9, 0.9, 0.9, 1.0),
             ),
             (
-                "ENTER to begin anew".to_string(),
+                if app.touch_ui {
+                    "tap anywhere to begin anew".to_string()
+                } else {
+                    "ENTER to begin anew".to_string()
+                },
                 26.0,
                 Color::new(0.8, 0.75, 0.5, 1.0),
             ),
@@ -331,7 +359,11 @@ fn draw_end_overlay(app: &App) {
                 Color::new(0.9, 0.9, 0.9, 1.0),
             ),
             (
-                "ENTER to restart".to_string(),
+                if app.touch_ui {
+                    "tap anywhere to restart".to_string()
+                } else {
+                    "ENTER to restart".to_string()
+                },
                 26.0,
                 Color::new(0.8, 0.75, 0.5, 1.0),
             ),
@@ -396,9 +428,154 @@ pub fn draw_mode_select(best_wave: u32) {
     draw_text(hint, sw * 0.5 - d.width * 0.5, sh * 0.9, fs, DIM);
 }
 
+// --- on-screen buttons (touch UI) -------------------------------------------
+
+/// What a tapped verb-bar button does. Verb changes `app.verb`; the rest
+/// act immediately (transport controls, wave start, quit-to-menu).
+#[derive(Clone, Copy)]
+pub enum TouchAction {
+    Verb(TouchVerb),
+    StartWave,
+    Pause,
+    Speed,
+    Quit,
+}
+
+struct Btn {
+    rect: Rect,
+    action: TouchAction,
+    label: String,
+    active: bool,
+}
+
+/// The button bar along the bottom of the map area. Only shown/clickable
+/// in touch UI; layout must stay in sync between draw and hit-test.
+fn touch_buttons(app: &App, v: &View) -> Vec<Btn> {
+    let h = 46.0;
+    let y = screen_height() - 40.0 - h - 8.0;
+    let mut x = 10.0;
+    let mut out = Vec::new();
+    let push = |out: &mut Vec<Btn>,
+                x: &mut f32,
+                w: f32,
+                action: TouchAction,
+                label: String,
+                active: bool| {
+        if *x + w < v.sidebar_x - 8.0 {
+            out.push(Btn {
+                rect: Rect::new(*x, y, w, h),
+                action,
+                label,
+                active,
+            });
+        }
+        *x += w + 8.0;
+    };
+
+    if app.sim.side() == Side::Defender {
+        let verbs = [
+            (TouchVerb::Place, "BUILD", 74.0),
+            (TouchVerb::Demolish, "DEMOL", 76.0),
+            (TouchVerb::Repair, "REPAIR", 84.0),
+            (TouchVerb::Upgrade, "UPGR", 66.0),
+        ];
+        for (verb, label, w) in verbs {
+            let active = app.verb == verb;
+            push(
+                &mut out,
+                &mut x,
+                w,
+                TouchAction::Verb(verb),
+                label.to_string(),
+                active,
+            );
+        }
+        if app.sim.phase() == Phase::Build {
+            push(
+                &mut out,
+                &mut x,
+                70.0,
+                TouchAction::StartWave,
+                "WAVE".into(),
+                false,
+            );
+        }
+    }
+    push(
+        &mut out,
+        &mut x,
+        48.0,
+        TouchAction::Pause,
+        if app.paused { "▶" } else { "II" }.to_string(),
+        app.paused,
+    );
+    push(
+        &mut out,
+        &mut x,
+        60.0,
+        TouchAction::Speed,
+        format!("{}x", app.speed as u32),
+        app.speed > 1.0,
+    );
+    push(
+        &mut out,
+        &mut x,
+        68.0,
+        TouchAction::Quit,
+        "MENU".into(),
+        false,
+    );
+    out
+}
+
+/// Hit-test for the verb bar — checked before map taps.
+pub fn touch_action_at(app: &App, p: Vec2) -> Option<TouchAction> {
+    touch_buttons(app, &View::new(app.sim.grid()))
+        .into_iter()
+        .find(|b| b.rect.contains(p))
+        .map(|b| b.action)
+}
+
+fn draw_touch_bar(app: &App, v: &View) {
+    for b in touch_buttons(app, v) {
+        let (bg, fg) = if b.active {
+            (SELECT_BG, GOLD)
+        } else {
+            (Color::new(0.02, 0.02, 0.03, 0.75), WHITE)
+        };
+        draw_rectangle(b.rect.x, b.rect.y, b.rect.w, b.rect.h, bg);
+        draw_rectangle_lines(b.rect.x, b.rect.y, b.rect.w, b.rect.h, 1.5, EDGE);
+        let fs = 18.0;
+        let d = measure_text(&b.label, None, fs as u16, 1.0);
+        draw_text(
+            &b.label,
+            b.rect.x + (b.rect.w - d.width) * 0.5,
+            b.rect.y + b.rect.h * 0.5 + d.height * 0.5 - 2.0,
+            fs,
+            fg,
+        );
+    }
+}
+
+/// Tap zones on the title screen matching draw_mode_select's option rows.
+/// Returns 'D' or 'R'.
+pub fn mode_select_choice_at(p: Vec2) -> Option<char> {
+    let sh = screen_height();
+    for (i, ch) in ['D', 'R'].iter().enumerate() {
+        let cy = sh * 0.55 + i as f32 * 56.0;
+        if (p.y - cy).abs() < 30.0 {
+            return Some(*ch);
+        }
+    }
+    None
+}
+
 pub fn draw(app: &App, v: &View) {
     draw_sidebar(app, v);
     draw_phase_banner(app, v);
+    if app.touch_ui && !matches!(app.sim.phase(), Phase::Lost | Phase::Won) {
+        draw_touch_bar(app, v);
+    }
     if matches!(app.sim.phase(), Phase::Lost | Phase::Won) {
         draw_end_overlay(app);
     }
