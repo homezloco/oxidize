@@ -626,3 +626,37 @@ fn balance_reference_build() {
         );
     }
 }
+
+#[test]
+fn upgrade_levels_stats_and_caps() {
+    let mut content = test_content();
+    content.starting_scrap = 10_000;
+    let mut s = Sim::new(content, 5);
+    let c = s.grid().core_tile;
+    let t = IVec2::new(c.x + 3, c.y);
+    s.place(StructureKind::Turret, t).expect("place");
+
+    let before = s.scrap();
+    assert_eq!(s.upgrade_cost(t), Some(60));
+    assert!(s.upgrade(t));
+    assert_eq!(s.scrap(), before - 60);
+    let st = s.grid().structure(t).unwrap();
+    assert_eq!(st.level, 2);
+    assert!(st.max_hp > 120.0, "upgrade should raise integrity");
+
+    assert_eq!(s.upgrade_cost(t), Some(120));
+    assert!(s.upgrade(t));
+    assert_eq!(s.grid().structure(t).unwrap().level, 3);
+    assert_eq!(s.upgrade_cost(t), None, "capped at MAX_LEVEL");
+    assert!(!s.upgrade(t));
+}
+
+#[test]
+fn upgrade_rejects_core_and_empty() {
+    let mut s = sim(5);
+    let c = s.grid().core_tile;
+    assert_eq!(s.upgrade_cost(c), None);
+    assert!(!s.upgrade(c));
+    let empty = IVec2::new(c.x + 3, c.y + 3);
+    assert!(!s.upgrade(empty));
+}

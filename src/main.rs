@@ -63,6 +63,10 @@ pub struct App {
     dirty: bool,
     /// Seconds until the next periodic autosave.
     save_cd: f32,
+    /// P toggles. While paused the sim does not advance.
+    pub paused: bool,
+    /// Game speed multiplier (1x/2x/3x), cycled with G.
+    pub speed: f32,
 }
 
 impl App {
@@ -85,6 +89,8 @@ impl App {
             particles: Particles::new(),
             dirty: false,
             save_cd: 10.0,
+            paused: false,
+            speed: 1.0,
         }
     }
 
@@ -141,6 +147,16 @@ fn handle_input(app: &mut App, v: &View) {
     if is_key_pressed(KeyCode::F) {
         app.show_flow = !app.show_flow;
     }
+    if is_key_pressed(KeyCode::P) {
+        app.paused = !app.paused;
+    }
+    if is_key_pressed(KeyCode::G) {
+        app.speed = if app.speed >= 3.0 {
+            1.0
+        } else {
+            app.speed + 1.0
+        };
+    }
 
     // Sidebar palette rows are clickable for both sides.
     let (mx, my) = mouse_position();
@@ -180,6 +196,8 @@ fn defender_input(app: &mut App, v: &View) {
             app.dirty |= app.sim.demolish(tile).is_some();
         } else if is_key_down(KeyCode::R) {
             app.dirty |= app.sim.repair(tile);
+        } else if is_key_down(KeyCode::E) {
+            app.dirty |= app.sim.upgrade(tile);
         } else if let Some(PaletteEntry::Build(kind)) = app.selected {
             app.dirty |= app.sim.place(kind, tile).is_ok();
         }
@@ -254,8 +272,11 @@ async fn main() {
         handle_input(a, &view);
 
         // Fixed timestep: advance the sim in 1/30s steps, keep the leftover
-        // for enemy render interpolation.
-        a.accumulator = (a.accumulator + get_frame_time()).min(0.25);
+        // for enemy render interpolation. Paused = no sim time accrues;
+        // the speed multiplier just accrues wall-clock time faster.
+        if !a.paused {
+            a.accumulator = (a.accumulator + get_frame_time() * a.speed).min(0.25);
+        }
         while a.accumulator >= DT {
             a.sim.tick();
             a.accumulator -= DT;

@@ -141,6 +141,16 @@ impl Particles {
                     0.25,
                 );
             }
+            SimEvent::StructureUpgraded { tile, .. } => {
+                self.burst(
+                    tile.center(),
+                    10,
+                    Color::new(1.0, 0.8, 0.2, 1.0),
+                    2.5,
+                    0.09,
+                    0.4,
+                );
+            }
             SimEvent::StructureDestroyed { tile, .. } => {
                 self.burst(
                     tile.center(),

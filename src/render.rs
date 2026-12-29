@@ -205,6 +205,19 @@ fn draw_structures(g: &Grid, v: &View) {
                 fs,
                 INK,
             );
+            // Upgrade level pips along the top edge.
+            if s.level > 1 {
+                let n = (s.level - 1) as f32;
+                for lvl in 0..(s.level - 1) {
+                    let dx = (lvl as f32 - (n - 1.0) * 0.5) * tp * 0.16;
+                    draw_circle(
+                        p.x + tp * 0.5 + dx,
+                        p.y + pad * 1.8,
+                        (tp * 0.05).max(1.5),
+                        Color::new(1.0, 0.8, 0.2, 1.0),
+                    );
+                }
+            }
             // Thin hp bar at the tile's foot when damaged.
             if s.hp < s.max_hp {
                 let w = tp - 2.0 * pad;

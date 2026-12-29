@@ -130,11 +130,16 @@ pub enum Terrain {
 // Grid / world state (all flat arrays, struct-of-arrays style)
 // ---------------------------------------------------------------------------
 
+/// Highest structure upgrade level (structures start at 1).
+pub const MAX_LEVEL: u8 = 3;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Structure {
     pub kind: StructureKind,
     pub hp: f32,
     pub max_hp: f32,
+    /// Upgrade level, 1..=MAX_LEVEL.
+    pub level: u8,
 }
 
 #[derive(Clone)]
@@ -236,6 +241,10 @@ pub enum SimEvent {
         pos: Vec2,
     },
     StructurePlaced {
+        tile: IVec2,
+        kind: StructureKind,
+    },
+    StructureUpgraded {
         tile: IVec2,
         kind: StructureKind,
     },

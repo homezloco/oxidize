@@ -168,18 +168,38 @@ fn draw_sidebar(app: &App, v: &View) {
         }
     }
 
+    // Next-wave preview (defender only), under the palette.
+    if app.sim.side() == Side::Defender {
+        y += 12.0;
+        draw_text("NEXT WAVE", x, y, fs * 0.9, DIM);
+        y += 24.0;
+        let waves = &app.sim.content().waves;
+        let upcoming = waves.get(app.sim.wave() as usize).or_else(|| waves.last());
+        if let Some(w) = upcoming {
+            for g in &w.groups {
+                let name = &app.sim.content().enemy(g.kind).name;
+                draw_text(&format!("{}× {}", g.count, name), x, y, fs * 0.8, DIM);
+                y += 22.0;
+            }
+            if app.sim.wave() as usize >= waves.len() {
+                draw_text("(endless, scaled)", x, y, fs * 0.7, DIM);
+            }
+        }
+    }
+
     // Controls cheatsheet pinned near the bottom.
     let hints: &[&str] = match app.sim.side() {
         Side::Defender => &[
             "1-6 or click select   LMB place",
-            "X+LMB demolish  R+LMB repair",
-            "SPACE wave  F flow  ESC deselect",
-            "Q abandon run → menu",
+            "X demolish  R repair  E upgrade",
+            "SPACE wave  P pause  G speed",
+            "F flow  ESC deselect  Q menu",
         ],
         Side::Attacker => &[
             "1-5 or click select   LMB send squad",
             "deploy on glowing edge tiles",
-            "F flow  ESC deselect  Q menu",
+            "P pause  G speed  F flow",
+            "ESC deselect  Q menu",
         ],
     };
     let mut hy = sh - 20.0 - hints.len() as f32 * 22.0;
@@ -231,7 +251,11 @@ fn draw_phase_banner(app: &App, v: &View) {
     if matches!(app.sim.phase(), Phase::Lost | Phase::Won) {
         return;
     }
-    let msg = match app.sim.side() {
+    if app.paused {
+        draw_centered_banner(v, "PAUSED — P to resume");
+        return;
+    }
+    let mut msg = match app.sim.side() {
         Side::Defender => match app.sim.phase() {
             Phase::Build => "BUILD PHASE — SPACE to start wave".to_string(),
             Phase::Combat => format!("WAVE {} IN PROGRESS", app.sim.wave()),
@@ -249,13 +273,20 @@ fn draw_phase_banner(app: &App, v: &View) {
             _ => "ASSAULT — pick a squad, click a glowing edge tile".to_string(),
         },
     };
+    if app.speed > 1.0 {
+        msg.push_str(&format!("  [{}x]", app.speed as u32));
+    }
+    draw_centered_banner(v, &msg);
+}
+
+fn draw_centered_banner(v: &View, msg: &str) {
     let h = 40.0;
     let y = screen_height() - h;
     draw_rectangle(0.0, y, v.sidebar_x, h, Color::new(0.0, 0.0, 0.0, 0.55));
     let fs = 22.0;
-    let d = measure_text(&msg, None, fs as u16, 1.0);
+    let d = measure_text(msg, None, fs as u16, 1.0);
     draw_text(
-        &msg,
+        msg,
         (v.sidebar_x - d.width) * 0.5,
         y + h * 0.5 + d.height * 0.5 - 2.0,
         fs,

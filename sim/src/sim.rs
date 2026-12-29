@@ -74,7 +74,8 @@ const UNREACHABLE: i32 = -1;
 const BLOOM_PLANT_SECS: f32 = 4.0;
 const PATCH_CORROSION: f32 = 0.6;
 const CORE_CONTACT_DIST: f32 = 0.55;
-const SAVE_VERSION: u32 = 1;
+// 1 -> 2: Structure gained `level` (upgrades).
+const SAVE_VERSION: u32 = 2;
 
 /// Everything `Sim::restore` can't rebuild on its own. Derived state
 /// (flow field, cached structure lists, scratch buffers, events) is
@@ -202,6 +203,7 @@ impl Sim {
             kind: StructureKind::Core,
             hp: content.core_hp,
             max_hp: content.core_hp,
+            level: 1,
         });
 
         seed_rocks(&content, &mut grid, &mut rng);
@@ -419,6 +421,7 @@ impl Sim {
             kind,
             hp,
             max_hp: hp,
+            level: 1,
         });
         self.fire_cd[idx] = 0.0;
         self.extractor_acc[idx] = 0.0;
@@ -486,6 +489,47 @@ impl Sim {
         if let Some(structure) = self.grid.structures[idx].as_mut() {
             structure.hp = structure.max_hp;
         }
+        true
+    }
+
+    /// Scrap cost to upgrade the structure at `tile` to the next level —
+    /// `cost * current_level`. None when it can't be upgraded (empty tile,
+    /// Core, already MAX_LEVEL, or attacker mode).
+    pub fn upgrade_cost(&self, tile: IVec2) -> Option<u32> {
+        if self.side == Side::Attacker {
+            return None;
+        }
+        let structure = self.grid.structure(tile)?;
+        if structure.kind == StructureKind::Core || structure.level >= MAX_LEVEL {
+            return None;
+        }
+        Some(self.structure_def(structure.kind).cost * structure.level as u32)
+    }
+
+    /// Upgrade a structure one level: +50% stats (damage, cleaning, income,
+    /// anode pull), +60% max hp, +10% weapon range. Heals by the gained
+    /// integrity. Returns false when not upgradeable or unaffordable.
+    pub fn upgrade(&mut self, tile: IVec2) -> bool {
+        let Some(cost) = self.upgrade_cost(tile) else {
+            return false;
+        };
+        if cost > self.scrap {
+            return false;
+        }
+        let idx = self.grid.idx(tile);
+        let Some(structure) = self.grid.structures[idx].as_ref() else {
+            return false;
+        };
+        let kind = structure.kind;
+        let new_level = structure.level + 1;
+        let new_max = self.structure_def(kind).integrity * hp_mult(new_level);
+        self.scrap -= cost;
+        let structure = self.grid.structures[idx].as_mut().expect("checked above");
+        structure.level = new_level;
+        structure.hp += new_max - structure.max_hp;
+        structure.max_hp = new_max;
+        self.rebuild_structure_lists();
+        self.events.push(SimEvent::StructureUpgraded { tile, kind });
         true
     }
 
@@ -819,9 +863,10 @@ impl Sim {
                 continue;
             };
             let kind = structure.kind;
+            let mult = stat_mult(structure.level);
             let clean_radius = self.structure_def(kind).clean_radius;
-            let clean_rate = self.structure_def(kind).clean_rate;
-            let rust_attraction = self.structure_def(kind).rust_attraction;
+            let clean_rate = self.structure_def(kind).clean_rate * mult;
+            let rust_attraction = self.structure_def(kind).rust_attraction * mult;
             let scrap_per_sec = self.structure_def(kind).scrap_per_sec;
             let range = self.structure_def(kind).range;
             let damage = self.structure_def(kind).damage;
@@ -1211,7 +1256,8 @@ impl Sim {
             let Some(structure) = self.grid.structures[idx].as_ref() else {
                 continue;
             };
-            let rate = self.structure_def(structure.kind).scrap_per_sec;
+            let rate =
+                self.structure_def(structure.kind).scrap_per_sec * stat_mult(structure.level);
             self.extractor_acc[idx] += rate * DT;
             let whole = self.extractor_acc[idx].floor() as u32;
             if whole > 0 {
@@ -1266,6 +1312,7 @@ impl Sim {
                                 kind: blueprint.kind,
                                 hp,
                                 max_hp: hp,
+                                level: 1,
                             });
                             self.fire_cd[blueprint.idx] = 0.0;
                             self.extractor_acc[blueprint.idx] = 0.0;
@@ -1329,8 +1376,8 @@ impl Sim {
                 continue;
             };
             let kind = structure.kind;
-            let range = self.structure_def(kind).range;
-            let damage = self.structure_def(kind).damage;
+            let range = self.structure_def(kind).range * range_mult(structure.level);
+            let damage = self.structure_def(kind).damage * stat_mult(structure.level);
             let fire_rate = self.structure_def(kind).fire_rate;
             self.fire_cd[idx] -= DT;
             if self.fire_cd[idx] > 0.0 {
@@ -1402,6 +1449,21 @@ impl Sim {
             }
         }
     }
+}
+
+/// Upgrade scaling: +50% per level for damage, cleaning, income, anode pull.
+fn stat_mult(level: u8) -> f32 {
+    1.0 + 0.5 * level.saturating_sub(1) as f32
+}
+
+/// Upgrade scaling: +60% per level for max integrity.
+fn hp_mult(level: u8) -> f32 {
+    1.0 + 0.6 * level.saturating_sub(1) as f32
+}
+
+/// Upgrade scaling: +10% per level for weapon range.
+fn range_mult(level: u8) -> f32 {
+    1.0 + 0.1 * level.saturating_sub(1) as f32
 }
 
 fn border_tiles(width: i32, height: i32) -> Vec<IVec2> {
