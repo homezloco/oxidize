@@ -24,6 +24,10 @@ Rust tower-defense where the enemy is corrosion itself. Workspace:
 - Two modes via `Side::{Defender, Attacker}`: defender builds against waves;
   attacker spends CP (income scales with corrosion coverage) to send squads
   against an auto-built AI fortress. Victory = `Phase::Won`.
+- Structures upgrade to `MAX_LEVEL` (3): +50% stats, +60% integrity, +10%
+  range per level via `stat_mult`/`hp_mult`/`range_mult` in sim.rs.
+- App-side controls: P pause, G speed cycle (1-3x). These never touch the
+  sim — speed just multiplies frame time into the fixed-step accumulator.
 - Persistence: `Sim::save()/restore()` (RON, SAVE_VERSION in sim.rs). App-side
   `src/storage.rs` writes localStorage on wasm (miniquad plugin in index.html)
   and `oxidation-save.ron` on native. Autosave is dirty-flag + 10s periodic;
