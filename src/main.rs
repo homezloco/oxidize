@@ -353,15 +353,27 @@ async fn main() {
         let Some(a) = app.as_mut() else {
             clear_background(Color::new(0.05, 0.06, 0.08, 1.0));
             ui::draw_mode_select(best_wave);
-            for t in touches() {
-                if t.phase == TouchPhase::Started {
-                    match ui::mode_select_choice_at(t.position) {
-                        Some('R') => app = Some(App::new_attacker(content.clone(), next_seed())),
-                        Some(_) => app = Some(App::new(content.clone(), next_seed())),
-                        None => {}
-                    }
-                    // A tap started this run — show the touch verb bar
-                    // immediately rather than on the first in-game tap.
+            // Some mobile WebViews deliver a tap only as a mouse click, so
+            // both count — without this the mode select never sees them.
+            let tapped = touches().iter().any(|t| t.phase == TouchPhase::Started);
+            let pressed = touches()
+                .iter()
+                .find_map(|t| (t.phase == TouchPhase::Started).then_some(t.position))
+                .or_else(|| {
+                    is_mouse_button_pressed(MouseButton::Left).then(|| {
+                        let (x, y) = mouse_position();
+                        Vec2::new(x, y)
+                    })
+                });
+            if let Some(p) = pressed {
+                match ui::mode_select_choice_at(p) {
+                    Some('R') => app = Some(App::new_attacker(content.clone(), next_seed())),
+                    Some(_) => app = Some(App::new(content.clone(), next_seed())),
+                    None => {}
+                }
+                // A real tap started this run — show the touch verb bar
+                // immediately rather than on the first in-game tap.
+                if tapped {
                     if let Some(a) = app.as_mut() {
                         a.touch_ui = true;
                     }
