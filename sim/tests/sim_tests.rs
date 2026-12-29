@@ -547,3 +547,82 @@ fn attacker_fortress_respawns_destroyed_blueprints() {
     }
     assert!(respawned, "destroyed blueprint never respawned");
 }
+
+/// Balance benchmark: a scripted "casual player" strategy.
+/// Builds a turret cross around the core, spends leftover scrap on walls,
+/// repairs damaged structures between waves, buys a turret when rich.
+/// Prints the wave it dies on — a casual build should clear ~4-5.
+#[test]
+fn balance_reference_build() {
+    for seed in [1, 2, 3] {
+        let mut s = sim(seed);
+        let c = s.grid().core_tile;
+        let turret_offsets = [
+            IVec2::new(4, 0),
+            IVec2::new(-4, 0),
+            IVec2::new(0, 4),
+            IVec2::new(0, -4),
+            IVec2::new(4, 4),
+            IVec2::new(-4, -4),
+        ];
+        let mut turrets_placed = 0;
+        for &o in &turret_offsets {
+            let t = IVec2::new(c.x + o.x, c.y + o.y);
+            if s.place(StructureKind::Turret, t).is_ok() {
+                turrets_placed += 1;
+            }
+            if turrets_placed == 2 {
+                break;
+            }
+        }
+        // Sprinkle a few walls in the 2-ring.
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                if s.scrap() < 40 {
+                    continue;
+                }
+                let t = IVec2::new(c.x + dx, c.y + dy);
+                if s.can_place(StructureKind::Wall, t).is_ok() && (dx.abs() == 2 || dy.abs() == 2) {
+                    let _ = s.place(StructureKind::Wall, t);
+                }
+            }
+        }
+
+        let mut last_cleared = 0;
+        for wave in 1..=10 {
+            s.start_wave();
+            let mut ticks = 0;
+            while s.phase() == Phase::Combat && ticks < 3000 {
+                s.tick();
+                ticks += 1;
+            }
+            if s.phase() != Phase::Build {
+                break;
+            }
+            last_cleared = wave;
+            // Casual upkeep: repair everything damaged, buy a turret if rich.
+            for y in 0..s.grid().height {
+                for x in 0..s.grid().width {
+                    let t = IVec2::new(x, y);
+                    if s.grid().structure(t).is_some() {
+                        s.repair(t);
+                    }
+                }
+            }
+            if s.scrap() >= 120 {
+                for &o in &turret_offsets {
+                    let t = IVec2::new(c.x + o.x, c.y + o.y);
+                    if s.place(StructureKind::Turret, t).is_ok() {
+                        break;
+                    }
+                }
+            }
+        }
+        eprintln!("seed {seed}: cleared {last_cleared} waves, turrets={turrets_placed}");
+        assert!(
+            last_cleared >= 5,
+            "casual build died on wave {} — too punishing",
+            last_cleared + 1
+        );
+    }
+}

@@ -1,10 +1,10 @@
 (
-    starting_scrap: 220,
+    starting_scrap: 300,
     core_hp: 500,
     refund_fraction: 0.5,
-    repair_fraction: 0.6,
-    corrosion_dps: 6.0,
-    corrosion_spread: 0.02,
+    repair_fraction: 0.4,
+    corrosion_dps: 3.5,
+    corrosion_spread: 0.015,
     structures: [
         (
             kind: Wall,
@@ -21,7 +21,7 @@
             integrity: 120,
             blocks_pathing: true,
             range: 5.0,
-            damage: 8.0,
+            damage: 10.0,
             fire_rate: 2.5,
             corrosion_resist: 1.0,
         ),
@@ -41,7 +41,7 @@
             cost: 50,
             integrity: 80,
             blocks_pathing: false,
-            scrap_per_sec: 1.2,
+            scrap_per_sec: 2.0,
             corrosion_resist: 2.0,
         ),
         (

@@ -6,21 +6,21 @@
         rust_patches: 6,
     ),
     waves: [
-        (groups: [(kind: Mite, count: 8, interval: 0.8)], bonus: 30),
-        (groups: [(kind: Mite, count: 14, interval: 0.6)], bonus: 35),
+        (groups: [(kind: Mite, count: 8, interval: 0.8)], bonus: 45),
+        (groups: [(kind: Mite, count: 14, interval: 0.6)], bonus: 50),
         (
             groups: [
                 (kind: Mite, count: 12, interval: 0.5),
                 (kind: Sludge, count: 2, start: 4.0, interval: 2.0),
             ],
-            bonus: 40,
+            bonus: 60,
         ),
         (
             groups: [
                 (kind: Mite, count: 18, interval: 0.4),
                 (kind: Cloud, count: 3, start: 5.0, interval: 3.0),
             ],
-            bonus: 45,
+            bonus: 65,
         ),
         (
             groups: [
@@ -28,7 +28,7 @@
                 (kind: Mite, count: 16, interval: 0.4, start: 3.0),
                 (kind: Bloom, count: 2, start: 8.0, interval: 4.0),
             ],
-            bonus: 50,
+            bonus: 70,
         ),
         (
             groups: [
@@ -36,7 +36,7 @@
                 (kind: Cloud, count: 5, start: 4.0, interval: 2.0),
                 (kind: Bloom, count: 3, start: 6.0, interval: 3.0),
             ],
-            bonus: 60,
+            bonus: 80,
         ),
         (
             groups: [
@@ -45,7 +45,7 @@
                 (kind: Cloud, count: 4, start: 6.0, interval: 2.0),
                 (kind: IronEater, count: 1, start: 12.0),
             ],
-            bonus: 80,
+            bonus: 100,
         ),
     ],
 )
