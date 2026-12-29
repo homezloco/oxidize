@@ -111,6 +111,16 @@ pub struct StructureDef {
     /// Anode: pulls corrosion from neighbors into its own tile.
     #[serde(default)]
     pub rust_attraction: f32,
+    /// Electrolysis: extra enemies the shot arcs to (0 = single target).
+    #[serde(default)]
+    pub chain: u8,
+    /// Electrolysis: max hop distance between chained targets, in tiles.
+    #[serde(default = "default_chain_range")]
+    pub chain_range: f32,
+}
+
+fn default_chain_range() -> f32 {
+    2.5
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -190,15 +190,15 @@ fn draw_sidebar(app: &App, v: &View) {
     // Controls cheatsheet pinned near the bottom.
     let hints: &[&str] = match app.sim.side() {
         Side::Defender => &[
-            "1-6 or click select   LMB place",
+            "1-7 or click select   LMB place",
             "X demolish  R repair  E upgrade",
             "SPACE wave  P pause  G speed",
-            "F flow  ESC deselect  Q menu",
+            "F flow  K swarm  Q menu",
         ],
         Side::Attacker => &[
             "1-5 or click select   LMB send squad",
             "deploy on glowing edge tiles",
-            "P pause  G speed  F flow",
+            "P pause  G speed  F flow  K swarm",
             "ESC deselect  Q menu",
         ],
     };
@@ -322,7 +322,11 @@ fn draw_end_overlay(app: &App) {
                 Color::new(0.95, 0.3, 0.1, 1.0),
             ),
             (
-                format!("survived {} waves", app.sim.wave().saturating_sub(1)),
+                format!(
+                    "survived {} waves   ·   best: {}",
+                    app.sim.wave().saturating_sub(1),
+                    app.best_wave
+                ),
                 30.0,
                 Color::new(0.9, 0.9, 0.9, 1.0),
             ),
@@ -342,7 +346,7 @@ fn draw_end_overlay(app: &App) {
 }
 
 /// Title / side-select screen shown when there's no save to resume.
-pub fn draw_mode_select() {
+pub fn draw_mode_select(best_wave: u32) {
     let (sw, sh) = (screen_width(), screen_height());
     draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.05, 0.06, 0.08, 1.0));
     // Faint rust wash rising from the bottom edge.
@@ -377,6 +381,13 @@ pub fn draw_mode_select() {
         let d = measure_text(text, None, fs as u16, 1.0);
         draw_text(text, sw * 0.5 - d.width * 0.5, y, fs, c);
         y += 56.0;
+    }
+
+    if best_wave > 0 {
+        let rec = format!("BEST DEFENSE — WAVE {best_wave}");
+        let fs = 20.0;
+        let d = measure_text(&rec, None, fs as u16, 1.0);
+        draw_text(&rec, sw * 0.5 - d.width * 0.5, sh * 0.82, fs, DIM);
     }
 
     let hint = "a tower defense of steel and corrosion";

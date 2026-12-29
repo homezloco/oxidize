@@ -83,6 +83,8 @@ pub enum StructureKind {
     Extractor,
     Galvanizer,
     Anode,
+    /// Chain-lightning tower: primary shot arcs to nearby enemies.
+    Electrolysis,
     Core,
 }
 

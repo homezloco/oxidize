@@ -374,6 +374,19 @@ impl Sim {
         true
     }
 
+    /// Stress-test/debug: drop `count` enemies of `kind` on random spawn
+    /// tiles immediately, bypassing squads, CP and wave rules.
+    pub fn debug_spawn(&mut self, kind: EnemyKind, count: u32) {
+        if self.grid.spawn_tiles.is_empty() {
+            return;
+        }
+        for _ in 0..count {
+            let tile_idx = self.rng.index(self.grid.spawn_tiles.len());
+            let tile = self.grid.spawn_tiles[tile_idx];
+            self.spawn_enemy_at(tile, kind, 1.0);
+        }
+    }
+
     /// Validate a placement without performing it.
     /// Checks: in bounds, Floor terrain, empty, affordable, and (for
     /// blocks_pathing structures) does not cut every ground path from
@@ -1413,6 +1426,43 @@ impl Sim {
             self.enemies.hp[ei] -= damage;
             if self.enemies.hp[ei] <= 0.0 {
                 self.dead_flags[ei] = true;
+            }
+
+            // Chain lightning: the shot arcs to `chain` extra targets, each
+            // within `chain_range` of the previous hit, damage decaying 40%
+            // per hop.
+            let chain = self.structure_def(kind).chain as usize;
+            if chain > 0 {
+                let chain_range = self.structure_def(kind).chain_range;
+                let mut hit: Vec<usize> = vec![ei];
+                let mut last = ei;
+                let mut link_damage = damage * 0.6;
+                for _ in 0..chain {
+                    let from_pos = self.enemies.pos[last];
+                    let mut best: Option<usize> = None;
+                    let mut best_d = f32::MAX;
+                    for j in 0..self.enemies.len() {
+                        if self.dead_flags[j] || hit.contains(&j) {
+                            continue;
+                        }
+                        let d = self.enemies.pos[j].dist(from_pos);
+                        if d <= chain_range && d < best_d {
+                            best_d = d;
+                            best = Some(j);
+                        }
+                    }
+                    let Some(j) = best else { break };
+                    let to = self.enemies.pos[j];
+                    self.events.push(SimEvent::ShotFired { from: from_pos, to });
+                    self.events.push(SimEvent::Hit { pos: to });
+                    self.enemies.hp[j] -= link_damage;
+                    if self.enemies.hp[j] <= 0.0 {
+                        self.dead_flags[j] = true;
+                    }
+                    hit.push(j);
+                    last = j;
+                    link_damage *= 0.6;
+                }
             }
         }
 

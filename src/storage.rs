@@ -1,5 +1,5 @@
-//! Save persistence. localStorage on wasm (via the miniquad plugin registered
-//! in index.html), a plain file on native.
+//! Save persistence keyed by string slot. localStorage on wasm (via the
+//! miniquad plugin registered in index.html), one file per key on native.
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
@@ -8,19 +8,19 @@ mod imp {
 
     #[link(wasm_import_module = "env")]
     extern "C" {
-        fn oxidation_save(ptr: *const u8, len: usize);
-        fn oxidation_load(buf: *mut u8, cap: usize) -> usize;
-        fn oxidation_clear();
+        fn oxidation_save(kptr: *const u8, klen: usize, vptr: *const u8, vlen: usize);
+        fn oxidation_load(kptr: *const u8, klen: usize, buf: *mut u8, cap: usize) -> usize;
+        fn oxidation_clear(kptr: *const u8, klen: usize);
     }
 
-    pub fn save(data: &str) {
-        unsafe { oxidation_save(data.as_ptr(), data.len()) }
+    pub fn save(key: &str, data: &str) {
+        unsafe { oxidation_save(key.as_ptr(), key.len(), data.as_ptr(), data.len()) }
     }
 
-    pub fn load() -> Option<String> {
+    pub fn load(key: &str) -> Option<String> {
         unsafe {
             let buf = std::ptr::addr_of_mut!(BUF) as *mut u8;
-            let n = oxidation_load(buf, CAP);
+            let n = oxidation_load(key.as_ptr(), key.len(), buf, CAP);
             if n == 0 {
                 return None;
             }
@@ -29,25 +29,27 @@ mod imp {
         }
     }
 
-    pub fn clear() {
-        unsafe { oxidation_clear() }
+    pub fn clear(key: &str) {
+        unsafe { oxidation_clear(key.as_ptr(), key.len()) }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
-    const PATH: &str = "oxidation-save.ron";
-
-    pub fn save(data: &str) {
-        let _ = std::fs::write(PATH, data);
+    fn path(key: &str) -> String {
+        format!("oxidation-{key}.ron")
     }
 
-    pub fn load() -> Option<String> {
-        std::fs::read_to_string(PATH).ok()
+    pub fn save(key: &str, data: &str) {
+        let _ = std::fs::write(path(key), data);
     }
 
-    pub fn clear() {
-        let _ = std::fs::remove_file(PATH);
+    pub fn load(key: &str) -> Option<String> {
+        std::fs::read_to_string(path(key)).ok()
+    }
+
+    pub fn clear(key: &str) {
+        let _ = std::fs::remove_file(path(key));
     }
 }
 

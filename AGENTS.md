@@ -29,6 +29,11 @@ Rust tower-defense where the enemy is corrosion itself. Workspace:
 - App-side controls: P pause, G speed cycle (1-3x). These never touch the
   sim — speed just multiplies frame time into the fixed-step accumulator.
 - Persistence: `Sim::save()/restore()` (RON, SAVE_VERSION in sim.rs). App-side
-  `src/storage.rs` writes localStorage on wasm (miniquad plugin in index.html)
-  and `oxidation-save.ron` on native. Autosave is dirty-flag + 10s periodic;
-  finished runs (Lost/Won) wipe the save.
+  `src/storage.rs` is a keyed string-slot store — localStorage on wasm
+  (miniquad plugin in index.html takes key+value pointers) and
+  `oxidation-{key}.ron` files on native. Slots: "save" (sim snapshot,
+  autosaved dirty-flag + 10s; finished runs wipe it) and "best" (best
+  defender wave cleared).
+- Audio: `src/sound.rs` synthesizes WAVs procedurally at startup (no assets)
+  and maps SimEvents to throttled `play_sound` calls.
+- Keys: P pause, G speed 1x/2x/3x, K debug-drops a 200-mite stress swarm.

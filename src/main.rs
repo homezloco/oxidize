@@ -5,10 +5,9 @@
 //! `particles` modules. Supports both sides: defending the Ingot and
 //! "Be the Rust" attacker mode.
 //!
-//! Stretch goal (not implemented): audio via `macroquad::audio`.
-
 mod particles;
 mod render;
+mod sound;
 mod storage;
 mod ui;
 
@@ -67,6 +66,8 @@ pub struct App {
     pub paused: bool,
     /// Game speed multiplier (1x/2x/3x), cycled with G.
     pub speed: f32,
+    /// Highest defender wave cleared ever (synced from main for the end overlay).
+    pub best_wave: u32,
 }
 
 impl App {
@@ -91,6 +92,7 @@ impl App {
             save_cd: 10.0,
             paused: false,
             speed: 1.0,
+            best_wave: 0,
         }
     }
 
@@ -108,12 +110,12 @@ impl App {
     /// Resume the persisted run if one exists and still matches this content.
     /// The side (defender/attacker) comes from the save itself.
     fn restore_saved(content: Content) -> Option<App> {
-        let data = storage::load()?;
+        let data = storage::load("save")?;
         match Sim::restore(content.clone(), &data) {
             Ok(sim) => Some(Self::from_sim(sim, content)),
             // Stale/corrupt save from an older build — drop it.
             Err(_) => {
-                storage::clear();
+                storage::clear("save");
                 None
             }
         }
@@ -156,6 +158,11 @@ fn handle_input(app: &mut App, v: &View) {
         } else {
             app.speed + 1.0
         };
+    }
+    // K: stress key — drops a 200-mite swarm to prove out the SoA/flow-field
+    // scale headroom (and for the joy of watching a rust flood).
+    if is_key_pressed(KeyCode::K) {
+        app.sim.debug_spawn(EnemyKind::Mite, 200);
     }
 
     // Sidebar palette rows are clickable for both sides.
@@ -239,11 +246,16 @@ async fn main() {
     // otherwise boot into mode select. `app == None` means "show the menu".
     let mut app = App::restore_saved(content.clone());
     let next_seed = || macroquad::rand::gen_range(0, u64::MAX);
+    let mut sounds = sound::Sounds::load().await;
+    // Highest defender wave ever cleared; persisted in its own slot.
+    let mut best_wave = storage::load("best")
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
 
     loop {
         let Some(a) = app.as_mut() else {
             clear_background(Color::new(0.05, 0.06, 0.08, 1.0));
-            ui::draw_mode_select();
+            ui::draw_mode_select(best_wave);
             if is_key_pressed(KeyCode::D) {
                 app = Some(App::new(content.clone(), next_seed()));
             } else if is_key_pressed(KeyCode::R) {
@@ -255,7 +267,7 @@ async fn main() {
 
         // Victory or defeat: ENTER wipes the save and returns to mode select.
         if matches!(a.sim.phase(), Phase::Lost | Phase::Won) && is_key_pressed(KeyCode::Enter) {
-            storage::clear();
+            storage::clear("save");
             app = None;
             continue;
         }
@@ -263,7 +275,7 @@ async fn main() {
         // Q abandons the current run (wiping its save) and returns to the
         // mode-select screen — the only way to switch sides mid-run.
         if is_key_pressed(KeyCode::Q) {
-            storage::clear();
+            storage::clear("save");
             app = None;
             continue;
         }
@@ -285,6 +297,13 @@ async fn main() {
 
         // Feed the juice layer and flag state worth persisting.
         for ev in a.sim.take_events() {
+            sounds.on_event(&ev);
+            if let SimEvent::WaveCleared { n, .. } = ev {
+                if a.sim.side() == Side::Defender && n > best_wave {
+                    best_wave = n;
+                    storage::save("best", &n.to_string());
+                }
+            }
             a.dirty |= matches!(
                 ev,
                 SimEvent::PhaseChanged(_)
@@ -301,18 +320,19 @@ async fn main() {
         // the save so a reload goes back to mode select.
         if matches!(a.sim.phase(), Phase::Lost | Phase::Won) {
             if a.dirty {
-                storage::clear();
+                storage::clear("save");
                 a.dirty = false;
             }
         } else {
             a.save_cd -= get_frame_time();
             if a.dirty || a.save_cd <= 0.0 {
-                storage::save(&a.sim.save());
+                storage::save("save", &a.sim.save());
                 a.dirty = false;
                 a.save_cd = 10.0;
             }
         }
 
+        a.best_wave = best_wave;
         clear_background(Color::new(0.05, 0.06, 0.08, 1.0));
         render::draw(a, &view, alpha);
         a.particles.draw(&view);

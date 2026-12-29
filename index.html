@@ -28,21 +28,25 @@
     <script>var register_plugin;</script>
     <script src="mq_js_bundle.js"></script>
     <script>
-        // localStorage persistence plugin; env fns called from src/storage.rs
+        // keyed localStorage persistence plugin; env fns called from src/storage.rs
         plugins.push({
             name: "oxidation_save",
             version: 1,
             register_plugin: function (importObject) {
-                importObject.env.oxidation_save = function (ptr, len) {
+                var read_key = function (kptr, klen) {
+                    return "oxidation_" + new TextDecoder().decode(
+                        new Uint8Array(wasm_memory.buffer, kptr, klen));
+                };
+                importObject.env.oxidation_save = function (kptr, klen, vptr, vlen) {
                     try {
                         var s = new TextDecoder().decode(
-                            new Uint8Array(wasm_memory.buffer, ptr, len));
-                        localStorage.setItem("oxidation_save", s);
+                            new Uint8Array(wasm_memory.buffer, vptr, vlen));
+                        localStorage.setItem(read_key(kptr, klen), s);
                     } catch (e) {}
                 };
-                importObject.env.oxidation_load = function (buf, cap) {
+                importObject.env.oxidation_load = function (kptr, klen, buf, cap) {
                     try {
-                        var s = localStorage.getItem("oxidation_save");
+                        var s = localStorage.getItem(read_key(kptr, klen));
                         if (!s) return 0;
                         var bytes = new TextEncoder().encode(s);
                         var n = Math.min(bytes.length, cap);
@@ -51,8 +55,8 @@
                         return n;
                     } catch (e) { return 0; }
                 };
-                importObject.env.oxidation_clear = function () {
-                    try { localStorage.removeItem("oxidation_save"); } catch (e) {}
+                importObject.env.oxidation_clear = function (kptr, klen) {
+                    try { localStorage.removeItem(read_key(kptr, klen)); } catch (e) {}
                 };
             },
         });

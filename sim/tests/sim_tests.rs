@@ -660,3 +660,34 @@ fn upgrade_rejects_core_and_empty() {
     let empty = IVec2::new(c.x + 3, c.y + 3);
     assert!(!s.upgrade(empty));
 }
+
+#[test]
+fn electrolysis_shot_chains_to_nearby_enemies() {
+    let mut s = sim(42);
+    // Put an Electrolyzer a couple tiles in from the corner so its range
+    // covers a cluster of border spawn tiles.
+    let tile = IVec2::new(3, 3);
+    assert!(s.place(StructureKind::Electrolysis, tile).is_ok());
+    // A big swarm on random spawn tiles — plenty land within chain range
+    // of each other near the corner.
+    s.debug_spawn(EnemyKind::Mite, 300);
+
+    let mut links = 0;
+    let mut primaries = 0;
+    for _ in 0..600 {
+        s.tick();
+        for ev in s.take_events() {
+            if let SimEvent::ShotFired { from, .. } = ev {
+                // Links arc from the previous enemy's position; primaries
+                // originate at the tower tile center.
+                if from == tile.center() {
+                    primaries += 1;
+                } else {
+                    links += 1;
+                }
+            }
+        }
+    }
+    assert!(primaries > 0, "tower never fired");
+    assert!(links > 0, "no chained arcs observed");
+}

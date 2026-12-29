@@ -38,6 +38,7 @@ pub(crate) fn structure_color(kind: StructureKind) -> Color {
         StructureKind::Extractor => Color::new(0.66, 0.85, 0.25, 1.0), // yellow-green
         StructureKind::Galvanizer => Color::new(0.30, 0.45, 0.95, 1.0), // blue
         StructureKind::Anode => Color::new(0.70, 0.42, 0.90, 1.0), // purple
+        StructureKind::Electrolysis => Color::new(0.95, 0.90, 0.45, 1.0), // electric yellow
         StructureKind::Core => Color::new(0.95, 0.80, 0.25, 1.0), // gold
     }
 }
@@ -50,6 +51,7 @@ fn kind_letter(kind: StructureKind) -> &'static str {
         StructureKind::Extractor => "E",
         StructureKind::Galvanizer => "G",
         StructureKind::Anode => "A",
+        StructureKind::Electrolysis => "L",
         StructureKind::Core => "C",
     }
 }
