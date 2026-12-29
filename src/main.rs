@@ -19,6 +19,24 @@ use render::View;
 
 const DT: f32 = sim::DT;
 
+/// navigator.maxTouchPoints, exposed by the JS plugin in index.html.
+/// Some mobile WebViews deliver taps as clicks only — never as touch events —
+/// so the game cannot wait for `touches()` to know it's on a touchscreen.
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn oxidation_max_touch_points() -> f64;
+}
+
+fn touch_capable() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    unsafe {
+        return oxidation_max_touch_points() > 0.0;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
 fn window_conf() -> Conf {
     Conf {
         window_title: "Oxidation".to_owned(),
@@ -110,7 +128,7 @@ impl App {
             paused: false,
             speed: 1.0,
             best_wave: 0,
-            touch_ui: false,
+            touch_ui: touch_capable(),
             verb: TouchVerb::Place,
             want_quit: false,
         }
@@ -360,7 +378,8 @@ async fn main() {
 
         // Victory or defeat: ENTER (or any tap in touch UI) wipes the save
         // and returns to mode select.
-        let tap = touches().iter().any(|t| t.phase == TouchPhase::Started);
+        let tap = touches().iter().any(|t| t.phase == TouchPhase::Started)
+            || is_mouse_button_pressed(MouseButton::Left);
         if matches!(a.sim.phase(), Phase::Lost | Phase::Won)
             && (is_key_pressed(KeyCode::Enter) || (a.touch_ui && tap))
         {

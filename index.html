@@ -69,6 +69,11 @@
                 importObject.env.oxidation_clear = function (kptr, klen) {
                     try { localStorage.removeItem(read_key(kptr, klen)); } catch (e) {}
                 };
+                // Touch-capable device? WebViews can deliver taps as clicks
+                // only, so the app can't rely on touch events to detect this.
+                importObject.env.oxidation_max_touch_points = function () {
+                    return navigator.maxTouchPoints || 0;
+                };
             },
         });
     </script>
