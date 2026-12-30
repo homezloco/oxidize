@@ -19,9 +19,9 @@ use render::View;
 
 const DT: f32 = sim::DT;
 
-/// navigator.maxTouchPoints, exposed by the JS plugin in index.html.
-/// Some mobile WebViews deliver taps as clicks only — never as touch events —
-/// so the game cannot wait for `touches()` to know it's on a touchscreen.
+// navigator.maxTouchPoints, exposed by the JS plugin in index.html.
+// Some mobile WebViews deliver taps as clicks only — never as touch events —
+// so the game cannot wait for `touches()` to know it's on a touchscreen.
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
 extern "C" {
@@ -44,6 +44,10 @@ fn touch_capable() -> bool {
 static REAL_TOUCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// get_time() of the last mouse/touch press seen, for deduping queue taps.
 static LAST_PRESS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// get_time() of the last touch *event* seen. Some WebViews still fire a
+/// synthetic mousedown ~300 ms after touchend despite preventDefault —
+/// that phantom click must not become a second press.
+static LAST_TOUCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Taps captured by the index.html pointerdown/click listeners — the
 /// fallback channel for WebViews that emit neither touch nor mouse events.
@@ -60,47 +64,140 @@ fn drain_taps() -> Vec<Vec2> {
     out
 }
 
-/// All presses this frame: real mouse clicks, real touches, and — only when
-/// neither has fired recently — the JS tap queue (the only channel some
-/// mobile WebViews provide). Sets `*touch_ui` when touch-capable input is
-/// seen.
-fn collect_presses(touch_ui: &mut bool) -> Vec<Vec2> {
+/// Per-touch tracking for tap-vs-drag: a finger that travels less than
+/// `TAP_SLOP` px acts on release; further movement pans the camera.
+const TAP_SLOP: f32 = 16.0;
+
+#[derive(Clone, Copy)]
+struct TouchTrack {
+    start: Vec2,
+    last: Vec2,
+    /// True once the gesture turned into a pan/pinch — no tap on release.
+    panning: bool,
+}
+
+/// Live touch state, carried across frames so taps resolve on release and
+/// drags/pinches become camera movement.
+#[derive(Default)]
+struct TouchState {
+    active: std::collections::HashMap<u64, TouchTrack>,
+    /// Previous frame's two-finger (distance, midpoint), for pinch deltas.
+    pinch: Option<(f32, Vec2)>,
+}
+
+/// Everything the player did this frame.
+#[derive(Default)]
+struct FrameInput {
+    /// Taps/clicks that should act (logical px).
+    presses: Vec<Vec2>,
+    /// One- or two-finger camera drag, logical px.
+    pan: Vec2,
+    /// Pinch zoom: (scale factor, screen-space anchor in logical px).
+    pinch: Option<(f32, Vec2)>,
+}
+
+/// All input this frame: mouse clicks, touch taps (deferred to release),
+/// drag-pan and pinch gestures, and — only when neither mouse nor touch
+/// has fired recently — the JS tap queue (the only channel some mobile
+/// WebViews provide). Sets `*touch_ui` when touch-capable input is seen.
+fn collect_presses(track: &mut TouchState, touch_ui: &mut bool) -> FrameInput {
     use std::sync::atomic::Ordering;
     let now = get_time();
-    let mut presses = Vec::new();
+    let mut out = FrameInput::default();
     let ts = touches();
     if !ts.is_empty() {
         *touch_ui = true;
         REAL_TOUCH.store(true, Ordering::SeqCst);
+        LAST_TOUCH.store(now.to_bits(), Ordering::SeqCst);
     }
-    // A starting touch also fires is_mouse_button_pressed via
-    // simulate_mouse_with_touch — with a stale position — so skip the mouse
-    // path whenever a touch just began.
+    // A starting touch fires is_mouse_button_pressed via
+    // simulate_mouse_with_touch — and flaky WebViews deliver a synthetic
+    // click ~300 ms after touchend. Skip mouse presses while a touch is
+    // starting or was seen recently.
     let touch_started = ts.iter().any(|t| t.phase == TouchPhase::Started);
-    if is_mouse_button_pressed(MouseButton::Left) && !touch_started {
+    let last_touch = f64::from_bits(LAST_TOUCH.load(Ordering::SeqCst));
+    let recent_touch = last_touch > 0.0 && now - last_touch < 0.5;
+    if is_mouse_button_pressed(MouseButton::Left) && !touch_started && !recent_touch {
         let (mx, my) = mouse_position();
-        presses.push(vec2(mx, my));
+        out.presses.push(vec2(mx, my));
         LAST_PRESS.store(now.to_bits(), Ordering::SeqCst);
     }
-    // touches() and the JS tap queue report device pixels, while the whole
-    // game lives in logical space (screen_*/mouse_position divide by
-    // dpi_scale). On a dpr>1 phone an unscaled touch lands dpi_scale times
-    // too far down-right.
+    // touches() reports device pixels, while the whole game lives in
+    // logical space (screen_*/mouse_position divide by dpi_scale). On a
+    // dpr>1 phone an unscaled touch lands dpi_scale times too far
+    // down-right.
     let scale = screen_dpi_scale();
     for t in ts {
-        if t.phase == TouchPhase::Started {
-            presses.push(t.position / scale);
-            LAST_PRESS.store(now.to_bits(), Ordering::SeqCst);
+        let pos = t.position / scale;
+        match t.phase {
+            TouchPhase::Started => {
+                track.active.insert(
+                    t.id,
+                    TouchTrack {
+                        start: pos,
+                        last: pos,
+                        panning: false,
+                    },
+                );
+            }
+            TouchPhase::Moved | TouchPhase::Stationary => {
+                // With two fingers the midpoint drives pan (below);
+                // single-finger drags pan directly.
+                let solo = track.active.len() <= 1;
+                if let Some(tr) = track.active.get_mut(&t.id) {
+                    if (pos - tr.start).length() > TAP_SLOP {
+                        tr.panning = true;
+                    }
+                    if tr.panning && solo {
+                        out.pan += pos - tr.last;
+                    }
+                    tr.last = pos;
+                }
+            }
+            TouchPhase::Ended => match track.active.remove(&t.id) {
+                Some(tr) if tr.panning => {}
+                // A tap that began and ended inside one frame shows up only
+                // as this Ended — still a tap.
+                _ => {
+                    out.presses.push(pos);
+                    LAST_PRESS.store(now.to_bits(), Ordering::SeqCst);
+                }
+            },
+            TouchPhase::Cancelled => {
+                track.active.remove(&t.id);
+            }
         }
     }
+    // Two+ fingers: pinch around the midpoint, pan with it. Any tap in
+    // progress is cancelled — a second finger means "camera gesture".
+    if track.active.len() >= 2 {
+        for tr in track.active.values_mut() {
+            tr.panning = true;
+        }
+        let mut pts = track.active.values().map(|t| t.last);
+        let (a, b) = (pts.next().unwrap(), pts.next().unwrap());
+        let d = a.distance(b);
+        let mid = (a + b) * 0.5;
+        if let Some((pd, pm)) = track.pinch {
+            if pd > 1.0 {
+                out.pinch = Some((d / pd, mid));
+            }
+            out.pan += mid - pm;
+        }
+        track.pinch = Some((d, mid));
+    } else {
+        track.pinch = None;
+    }
+    // The JS tap queue already reports CSS pixels — the game's logical
+    // space — so no scaling here (see index.html).
     let queued = drain_taps();
     let last = f64::from_bits(LAST_PRESS.load(Ordering::SeqCst));
     let recent_press = last > 0.0 && now - last < 0.25;
     if !REAL_TOUCH.load(Ordering::SeqCst) && !recent_press && !queued.is_empty() {
         *touch_ui = true;
-        presses.extend(queued.into_iter().map(|p| p / scale));
+        out.presses.extend(queued);
     }
-    presses
+    out
 }
 
 fn window_conf() -> Conf {
@@ -141,6 +238,24 @@ pub enum TouchVerb {
     Upgrade,
 }
 
+/// Map camera for touch devices: pinch sets `zoom` (a multiplier on the
+/// fit-to-region tile size), drags add to `pan` (a pixel offset from the
+/// fit origin). `View::new` clamps both against the map region each frame.
+#[derive(Clone, Copy)]
+pub struct Cam {
+    pub zoom: f32,
+    pub pan: Vec2,
+}
+
+impl Default for Cam {
+    fn default() -> Cam {
+        Cam {
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+        }
+    }
+}
+
 pub struct App {
     pub sim: Sim,
     pub content: Content,
@@ -169,6 +284,8 @@ pub struct App {
     pub verb: TouchVerb,
     /// Set by the MENU touch button; the main loop performs the quit.
     pub want_quit: bool,
+    /// Pinch/drag camera on the map region.
+    pub cam: Cam,
 }
 
 impl App {
@@ -197,6 +314,7 @@ impl App {
             touch_ui: touch_capable(),
             verb: TouchVerb::Place,
             want_quit: false,
+            cam: Cam::default(),
         }
     }
 
@@ -246,7 +364,7 @@ fn toggle(app: &mut App, entry: PaletteEntry) {
     };
 }
 
-fn handle_input(app: &mut App, v: &View) {
+fn handle_input(app: &mut App, v: &View, input: FrameInput) {
     if is_key_pressed(KeyCode::Escape) {
         app.selected = None;
     }
@@ -269,23 +387,30 @@ fn handle_input(app: &mut App, v: &View) {
         app.sim.debug_spawn(EnemyKind::Mite, 200);
     }
 
-    // Press positions this frame: mouse, real touches, or the JS tap
-    // queue (WebViews that emit neither).
-    let presses = collect_presses(&mut app.touch_ui);
-    for p in presses {
-        // Sidebar palette rows are tappable for both sides.
-        if p.x >= v.sidebar_x {
+    // Camera gestures move the map; View::new clamps them next frame.
+    app.cam.pan += input.pan;
+    if let Some((factor, mid)) = input.pinch {
+        // Keep the world point under the pinch midpoint fixed on screen.
+        let w = v.px_to_world(mid);
+        let zoom = (app.cam.zoom * factor).clamp(1.0, 6.0);
+        app.cam.pan = mid - v.fit_origin - w * v.fit_tile * zoom;
+        app.cam.zoom = zoom;
+    }
+
+    for p in input.presses {
+        // On-screen verb/transport buttons float over the map (touch UI).
+        if app.touch_ui {
+            if let Some(act) = ui::touch_action_at(app, v, p) {
+                apply_touch_action(app, act);
+                continue;
+            }
+        }
+        // Palette rows/cards in the UI region are tappable for both sides.
+        if v.in_ui(p) {
             if let Some(entry) = ui::palette_entry_at(app, v, p) {
                 toggle(app, entry);
             }
             continue;
-        }
-        // On-screen verb/transport buttons (touch UI only).
-        if app.touch_ui {
-            if let Some(act) = ui::touch_action_at(app, p) {
-                apply_touch_action(app, act);
-                continue;
-            }
         }
         match app.sim.side() {
             Side::Defender => defender_press(app, v, p),
@@ -404,9 +529,9 @@ async fn main() {
     let mut best_wave = storage::load("best")
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
-    // Input probe on the mode select: counts the presses the wasm side sees
-    // and marks the last spot — evidence on WebViews with odd input.
-    let mut probe = (0u32, Vec2::ZERO);
+    // Touch tracking lives across the menu/game boundary so a tap spanning
+    // the transition still resolves correctly.
+    let mut tstate = TouchState::default();
 
     loop {
         let Some(a) = app.as_mut() else {
@@ -415,8 +540,7 @@ async fn main() {
             // Taps may arrive as touches, mouse clicks, or — in some
             // mobile WebViews — only via the JS tap queue.
             let mut menu_touch = false;
-            for p in collect_presses(&mut menu_touch) {
-                probe = (probe.0 + 1, p);
+            for p in collect_presses(&mut tstate, &mut menu_touch).presses {
                 match ui::mode_select_choice_at(p) {
                     Some('R') => app = Some(App::new_attacker(content.clone(), next_seed())),
                     Some(_) => app = Some(App::new(content.clone(), next_seed())),
@@ -424,27 +548,10 @@ async fn main() {
                 }
                 // A tap started this run — show the touch verb bar
                 // immediately rather than on the first in-game tap.
+                // Mouse clicks keep the desktop UI.
                 if let Some(a) = app.as_mut() {
-                    a.touch_ui = true;
+                    a.touch_ui = menu_touch;
                 }
-            }
-            draw_text(
-                &format!(
-                    "presses: {}  {}x{} dpr {:.2}  last {:.0},{:.0}",
-                    probe.0,
-                    screen_width() as u32,
-                    screen_height() as u32,
-                    screen_dpi_scale(),
-                    probe.1.x,
-                    probe.1.y,
-                ),
-                12.0,
-                screen_height() - 20.0,
-                18.0,
-                Color::new(0.45, 0.5, 0.55, 1.0),
-            );
-            if probe.0 > 0 {
-                draw_circle(probe.1.x, probe.1.y, 14.0, Color::new(0.9, 0.75, 0.2, 0.8));
             }
             if is_key_pressed(KeyCode::D) {
                 app = Some(App::new(content.clone(), next_seed()));
@@ -456,12 +563,14 @@ async fn main() {
         };
 
         // Victory or defeat: ENTER (or any tap in touch UI) wipes the save
-        // and returns to mode select.
+        // and returns to mode select. One collect per frame — re-reading
+        // touches() here would eat the gesture deltas before handle_input.
         let mut end_touch = a.touch_ui;
-        let tap = !collect_presses(&mut end_touch).is_empty();
+        let frame_input = collect_presses(&mut tstate, &mut end_touch);
         a.touch_ui = end_touch;
         if matches!(a.sim.phase(), Phase::Lost | Phase::Won)
-            && (is_key_pressed(KeyCode::Enter) || (a.touch_ui && tap))
+            && (is_key_pressed(KeyCode::Enter)
+                || (a.touch_ui && !frame_input.presses.is_empty()))
         {
             storage::clear("save");
             app = None;
@@ -476,8 +585,9 @@ async fn main() {
             continue;
         }
 
-        let view = View::new(a.sim.grid());
-        handle_input(a, &view);
+        let panel_h = ui::panel_height(a);
+        let view = View::new(a.sim.grid(), &mut a.cam, panel_h);
+        handle_input(a, &view, frame_input);
 
         // Fixed timestep: advance the sim in 1/30s steps, keep the leftover
         // for enemy render interpolation. Paused = no sim time accrues;

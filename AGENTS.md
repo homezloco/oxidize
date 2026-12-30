@@ -37,8 +37,31 @@ Rust tower-defense where the enemy is corrosion itself. Workspace:
 - Audio: `src/sound.rs` synthesizes WAVs procedurally at startup (no assets)
   and maps SimEvents to throttled `play_sound` calls.
 - Keys: P pause, G speed 1x/2x/3x, K debug-drops a 200-mite stress swarm.
-- Touch: first `touches()` event flips `App::touch_ui` — bigger palette
-  rows, an on-screen verb bar (BUILD/DEMOL/REPAIR/UPGR/WAVE/II/speed/MENU
-  via `ui::touch_buttons`/`touch_action_at`), tap-to-continue overlays, and
-  `app.verb` selects the tap verb (keyboard X/R/E chords still override).
-  Narrow screens (<700px) give the sidebar 55% instead of 75%.
+- Touch: first `touches()` event flips `App::touch_ui` — the palette
+  becomes tappable cards, an on-screen verb bar (BUILD/DEMOL/REPAIR/UPGR/
+  WAVE/II/speed/MENU via `ui::touch_buttons`/`touch_action_at`),
+  tap-to-continue overlays, and `app.verb` selects the tap verb (keyboard
+  X/R/E chords still override).
+- Layout: portrait screens (`sh > sw`) drop the right sidebar — the map
+  fills the width and a bottom panel holds stats/verbs/palette
+  (`ui::panel_height` feeds `View::new`; portrait maps are width-bound, so
+  panel height costs no map size). Landscape keeps the sidebar.
+- Input: `App::cam` adds pinch-zoom and drag-pan on top of the
+  fit-to-region view. `collect_presses` must run exactly once per frame —
+  it consumes `touches()` deltas into a `FrameInput` (taps fire on
+  touch-Ended under `TAP_SLOP`; drags pan; two fingers pinch), so a second
+  call in the same frame eats every gesture. WebViews fire a synthetic
+  mousedown ~300ms after touchend — mouse presses are suppressed while a
+  touch is active or recent. Touch input arrives three ways: `touches()`
+  (device px — divide by `screen_dpi_scale`), synthesized mouse, and the
+  JS tap queue in index.html (CSS px — the only channel in some WebViews,
+  dropped once a real touch is seen).
+- macroquad's built-in font is ASCII-ish: `—`, `▶` and other General
+  Punctuation glyphs render as boxes; `×` (Latin-1) is fine. Keep HUD
+  strings to ASCII.
+- Corrosion pressure is intentional design: `update_corrosion` +
+  `update_structure_corrosion_damage` run every tick in every phase,
+  including build — structures on corroded tiles take
+  `corrosion × corrosion_dps × corrosion_resist` dps continuously, and
+  corrosion never recedes on its own (scrubbers/galvanizers/anodes/repair
+  are the counters).

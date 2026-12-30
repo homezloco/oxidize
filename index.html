@@ -96,10 +96,12 @@
             var lastPointer = 0;
             function push(clientX, clientY) {
                 if (window.__tap_queue.length >= 32) return;
+                // CSS pixels == the game's logical coordinate space
+                // (mouse_position() divides by the same dpr that screen_*
+                // does). Multiplying by devicePixelRatio here overshoots on
+                // WebViews where miniquad's high_dpi path never engages.
                 var r = cvs.getBoundingClientRect();
-                var dpr = window.devicePixelRatio || 1;
-                window.__tap_queue.push([
-                    (clientX - r.left) * dpr, (clientY - r.top) * dpr]);
+                window.__tap_queue.push([clientX - r.left, clientY - r.top]);
             }
             cvs.addEventListener("pointerdown", function (e) {
                 lastPointer = Date.now();

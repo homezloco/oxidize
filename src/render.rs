@@ -4,7 +4,7 @@
 use macroquad::prelude::*;
 use oxidation_sim::{EnemyKind, Grid, IVec2, Side, StructureKind, Terrain, Vec2 as SVec2};
 
-use crate::{App, PaletteEntry};
+use crate::{App, Cam, PaletteEntry};
 
 // --- palette ---------------------------------------------------------------
 
@@ -18,7 +18,7 @@ const SPAWN_TINT: Color = Color::new(0.9, 0.15, 0.10, 0.16);
 const SPAWN_TINT_ATTACKER: Color = Color::new(0.9, 0.15, 0.10, 0.40);
 const CORE_TINT: Color = Color::new(1.0, 0.85, 0.30, 0.12);
 const FLOW: Color = Color::new(0.9, 0.9, 0.95, 0.45);
-const INK: Color = Color::new(0.06, 0.06, 0.09, 1.0);
+pub(crate) const INK: Color = Color::new(0.06, 0.06, 0.09, 1.0);
 
 pub(crate) fn lerp_color(a: Color, b: Color, t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);
@@ -69,7 +69,10 @@ pub(crate) fn enemy_color(kind: EnemyKind) -> Color {
 // --- view transform ----------------------------------------------------------
 
 /// Screen-space layout for the map. Rebuilt every frame from the current
-/// window size: the map fills the left ~75%, the sidebar takes the rest.
+/// window size. Landscape: map fills the left ~75%, sidebar takes the rest.
+/// Portrait: map fills the full width, a bottom panel takes `panel_h`.
+/// `cam` (pinch zoom + drag pan) is applied on top of the fit-to-region
+/// layout and normalized back so it can't drift off the map.
 #[derive(Clone, Copy)]
 pub struct View {
     pub tile_px: f32,
@@ -77,34 +80,90 @@ pub struct View {
     pub origin: Vec2,
     /// Map size in pixels.
     pub map_px: Vec2,
-    /// Left edge of the sidebar; clicks right of this are UI, not world.
+    /// Right edge of the map region; clicks past this are UI, not world
+    /// (== screen width in portrait — there is no right sidebar).
     pub sidebar_x: f32,
+    /// Bottom edge of the map region; clicks past this are UI, not world
+    /// (== screen height in landscape — there is no bottom panel).
+    pub panel_y: f32,
+    /// True in portrait layout (bottom panel instead of a sidebar).
+    pub portrait: bool,
+    /// Fit-to-region tile size / origin, before the camera. Gesture math
+    /// needs the un-zoomed base.
+    pub fit_tile: f32,
+    pub fit_origin: Vec2,
 }
 
 impl View {
-    pub fn new(g: &Grid) -> View {
-        // On narrow (portrait phone) screens the sidebar needs a bigger
-        // share or its text doesn't fit; landscape keeps the 75/25 split.
+    /// Base layout without the camera: (fit tile size, fit origin, region
+    /// right edge, region bottom edge, portrait). `panel_h` is the height
+    /// of the portrait bottom panel (ignored in landscape).
+    fn fit(g: &Grid, panel_h: f32) -> (f32, Vec2, f32, f32, bool) {
         let sw = screen_width();
-        let sidebar_frac = if sw < 700.0 { 0.55 } else { 0.75 };
-        let sidebar_x = sw * sidebar_frac;
-        let tile_px = (sidebar_x / g.width as f32).min(screen_height() / g.height as f32);
+        let sh = screen_height();
+        let portrait = sh > sw;
+        let (rw, rh) = if portrait {
+            // The map gets the whole width; keep at least 45% of the height
+            // on very short screens.
+            (sw, (sh - panel_h).max(sh * 0.45))
+        } else {
+            // On narrow landscape windows the sidebar needs a bigger share
+            // or its text doesn't fit; wide screens keep the 75/25 split.
+            (sw * if sw < 700.0 { 0.55 } else { 0.75 }, sh)
+        };
+        let tile_px = (rw / g.width as f32).min(rh / g.height as f32);
         let map_px = vec2(g.width as f32 * tile_px, g.height as f32 * tile_px);
+        let origin = vec2((rw - map_px.x) * 0.5, (rh - map_px.y) * 0.5);
+        (tile_px, origin, rw, rh, portrait)
+    }
+
+    pub fn new(g: &Grid, cam: &mut Cam, panel_h: f32) -> View {
+        let (fit_tile, fit_origin, sidebar_x, panel_y, portrait) = Self::fit(g, panel_h);
+        let zoom = cam.zoom.clamp(1.0, 6.0);
+        let tile_px = fit_tile * zoom;
+        let map_px = vec2(g.width as f32 * tile_px, g.height as f32 * tile_px);
+        // Keep the map covering its region (or centered when it is smaller
+        // than the region on an axis, e.g. height at zoom 1 in portrait).
+        let clamp_axis = |o: f32, map: f32, region: f32| {
+            if map <= region {
+                (region - map) * 0.5
+            } else {
+                o.clamp(region - map, 0.0)
+            }
+        };
         let origin = vec2(
-            (sidebar_x - map_px.x) * 0.5,
-            (screen_height() - map_px.y) * 0.5,
+            clamp_axis(fit_origin.x + cam.pan.x, map_px.x, sidebar_x),
+            clamp_axis(fit_origin.y + cam.pan.y, map_px.y, panel_y),
         );
+        // Write the normalized camera back so gesture math never drifts.
+        cam.zoom = zoom;
+        cam.pan = origin - fit_origin;
         View {
             tile_px,
             origin,
             map_px,
             sidebar_x,
+            panel_y,
+            portrait,
+            fit_tile,
+            fit_origin,
         }
+    }
+
+    /// True for pixels over the sidebar / bottom panel rather than the map.
+    pub fn in_ui(&self, p: Vec2) -> bool {
+        p.x >= self.sidebar_x || p.y >= self.panel_y
     }
 
     /// Tile-space world coords -> pixel position.
     pub fn world_to_px(&self, w: SVec2) -> Vec2 {
         self.origin + vec2(w.x, w.y) * self.tile_px
+    }
+
+    /// Pixel position -> tile-space world coords (the inverse of
+    /// `world_to_px`), for pinch-zoom anchoring.
+    pub fn px_to_world(&self, p: Vec2) -> Vec2 {
+        (p - self.origin) / self.tile_px
     }
 
     pub fn tile_center(&self, t: IVec2) -> Vec2 {
@@ -113,7 +172,7 @@ impl View {
 
     /// Pixel position -> tile (may be out of bounds; check `Grid::contains`).
     pub fn px_to_tile(&self, p: Vec2) -> IVec2 {
-        let l = (p - self.origin) / self.tile_px;
+        let l = self.px_to_world(p);
         IVec2::new(l.x.floor() as i32, l.y.floor() as i32)
     }
 
@@ -367,7 +426,7 @@ fn draw_squad_ghost(app: &App, v: &View, kind: EnemyKind, tile: IVec2) {
 fn draw_ghost(app: &App, v: &View) {
     let Some(entry) = app.selected else { return };
     let (mx, my) = mouse_position();
-    if mx >= v.sidebar_x {
+    if v.in_ui(vec2(mx, my)) {
         return;
     }
     let g = app.sim.grid();

@@ -6,6 +6,11 @@ on a grid; waves of rust creatures spawn at the map edges and path toward the
 your structures and *heals* the enemies crawling through it. Keep the Ingot
 shiny.
 
+Corrosion never sleeps: rust left behind by a wave keeps eating whatever
+sits on it **even during the build phase**. There is no safe turn — counter
+it with Scrubbers, Galvanizers and Sacrificial Anodes, or repair the damage
+before it eats through.
+
 - `sim/` — `oxidation-sim`: pure deterministic 30 Hz simulation, no rendering
   deps. Saves are byte-exact replays.
 - `src/` — this macroquad app: rendering, input, HUD, particles, procedural
@@ -42,11 +47,17 @@ Structures upgrade to **level 3** (`E` + click): +50% stats, +60% integrity,
 
 The game detects touch input automatically and switches to a touch UI:
 
-- Palette rows get taller tap targets; the sidebar widens on portrait phones
-- A **verb bar** appears at the bottom of the map: `BUILD` / `DEMOL` /
-  `REPAIR` / `UPGR` pick the tap verb, plus `WAVE`, pause, speed and `MENU`
-  buttons
-- Title-screen options and end screens are tappable
+- **Portrait phones drop the sidebar**: the map fills the full width and a
+  bottom panel holds the stats, next-wave preview, core-integrity bar, verb
+  buttons and the palette as large tap-target cards. Landscape keeps the
+  sidebar layout.
+- **Pinch to zoom** the map (anchored at the pinch midpoint) and **drag to
+  pan** — tiles are small on a phone, zooming is how you hit them.
+- Taps act **on release**: a quick tap places/selects, a drag pans the
+  camera instead, so a mis-drag never wastes scrap.
+- The **verb grid** in the panel — `BUILD` / `DEMOL` / `REPAIR` / `UPGR`
+  plus `WAVE`, pause, speed and `MENU` — picks what a map tap does.
+- Title-screen options are real bordered buttons sized for fingers.
 - The page disables pull-to-refresh, pinch-zoom and text selection over the
   canvas; playable standalone when added to the home screen
 
