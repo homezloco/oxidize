@@ -665,6 +665,18 @@ pub fn draw_mode_select(best_wave: u32) {
     let fs = 18.0;
     let d = measure_text(hint, None, fs as u16, 1.0);
     draw_text(hint, sw * 0.5 - d.width * 0.5, sh * 0.9, fs, DIM);
+
+    // Build stamp (git rev + UTC time): the one reliable way to tell an
+    // updated install from a stale packaged copy.
+    let stamp = env!("OXIDATION_BUILD");
+    let d = measure_text(stamp, None, 13, 1.0);
+    draw_text(
+        stamp,
+        sw - d.width - 8.0,
+        sh - 8.0,
+        13.0,
+        Color::new(0.32, 0.34, 0.38, 1.0),
+    );
 }
 
 // --- on-screen buttons (touch UI) -------------------------------------------
