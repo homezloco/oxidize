@@ -13,7 +13,7 @@ mod ui;
 
 use macroquad::prelude::*;
 use oxidation_sim as sim;
-use oxidation_sim::{Content, EnemyKind, Phase, Side, Sim, SimEvent, StructureKind};
+use oxidation_sim::{Content, EnemyKind, IVec2, Phase, Side, Sim, SimEvent, StructureKind};
 use particles::Particles;
 use render::View;
 
@@ -94,13 +94,16 @@ struct FrameInput {
     pan: Vec2,
     /// Pinch zoom: (scale factor, screen-space anchor in logical px).
     pinch: Option<(f32, Vec2)>,
+    /// Live aim position while an armed single finger is down — drives
+    /// the placement ghost; the release press lands on the aimed tile.
+    aim: Option<Vec2>,
 }
 
 /// All input this frame: mouse clicks, touch taps (deferred to release),
 /// drag-pan and pinch gestures, and — only when neither mouse nor touch
 /// has fired recently — the JS tap queue (the only channel some mobile
 /// WebViews provide). Sets `*touch_ui` when touch-capable input is seen.
-fn collect_presses(track: &mut TouchState, touch_ui: &mut bool) -> FrameInput {
+fn collect_presses(track: &mut TouchState, touch_ui: &mut bool, aim_ok: bool) -> FrameInput {
     use std::sync::atomic::Ordering;
     let now = get_time();
     let mut out = FrameInput::default();
@@ -142,10 +145,12 @@ fn collect_presses(track: &mut TouchState, touch_ui: &mut bool) -> FrameInput {
             }
             TouchPhase::Moved | TouchPhase::Stationary => {
                 // With two fingers the midpoint drives pan (below);
-                // single-finger drags pan directly.
+                // single-finger drags pan directly — unless a verb is
+                // armed, in which case the finger is the aim cursor and
+                // the release lands where it stops.
                 let solo = track.active.len() <= 1;
                 if let Some(tr) = track.active.get_mut(&t.id) {
-                    if (pos - tr.start).length() > TAP_SLOP {
+                    if (pos - tr.start).length() > TAP_SLOP && !(aim_ok && solo) {
                         tr.panning = true;
                     }
                     if tr.panning && solo {
@@ -188,6 +193,14 @@ fn collect_presses(track: &mut TouchState, touch_ui: &mut bool) -> FrameInput {
     } else {
         track.pinch = None;
     }
+    // An armed verb turns the lone live finger into the aim cursor; a
+    // finger that pinched stays a panner until it lifts.
+    out.aim = if aim_ok && track.active.len() == 1 {
+        let tr = track.active.values().next().unwrap();
+        (!tr.panning).then_some(tr.last)
+    } else {
+        None
+    };
     // The JS tap queue already reports CSS pixels — the game's logical
     // space — so no scaling here (see index.html).
     let queued = drain_taps();
@@ -286,6 +299,10 @@ pub struct App {
     pub want_quit: bool,
     /// Pinch/drag camera on the map region.
     pub cam: Cam,
+    /// Live aim position while an armed finger is on the map — drives the
+    /// placement/verb ghost. None when no finger is down or a drag is
+    /// panning instead.
+    pub aim: Option<Vec2>,
 }
 
 impl App {
@@ -315,6 +332,7 @@ impl App {
             verb: TouchVerb::Place,
             want_quit: false,
             cam: Cam::default(),
+            aim: None,
         }
     }
 
@@ -398,6 +416,12 @@ fn handle_input(app: &mut App, v: &View, input: FrameInput) {
     }
 
     for p in input.presses {
+        // While zoomed, the FIT chip in the map's top-right snaps the
+        // camera back to the overview.
+        if app.cam.zoom > 1.02 && ui::zoom_chip_rect(v).contains(p) {
+            app.cam = Cam::default();
+            continue;
+        }
         // On-screen verb/transport buttons float over the map (touch UI).
         if app.touch_ui {
             if let Some(act) = ui::touch_action_at(app, v, p) {
@@ -442,6 +466,16 @@ fn apply_touch_action(app: &mut App, act: ui::TouchAction) {
                 app.speed + 1.0
             };
         }
+        ui::TouchAction::RepairAll => {
+            let (fixed, any) = repair_all(app);
+            app.particles.banner(if fixed > 0 {
+                format!("REPAIRED {fixed}")
+            } else if any {
+                "NOT ENOUGH SCRAP".to_string()
+            } else {
+                "NOTHING DAMAGED".to_string()
+            });
+        }
         ui::TouchAction::Quit => app.want_quit = true,
     }
 }
@@ -463,13 +497,74 @@ fn defender_press(app: &mut App, v: &View, p: Vec2) {
     match verb {
         TouchVerb::Demolish => app.dirty |= app.sim.demolish(tile).is_some(),
         TouchVerb::Repair => app.dirty |= app.sim.repair(tile),
-        TouchVerb::Upgrade => app.dirty |= app.sim.upgrade(tile),
+        TouchVerb::Upgrade => {
+            if app.sim.upgrade(tile) {
+                app.dirty = true;
+            } else if let Some(s) = app.sim.grid().structure(tile) {
+                // A tap that can't upgrade should say why — silent failure
+                // reads as broken input on a touch screen.
+                if s.level >= sim::MAX_LEVEL {
+                    app.particles.banner("MAX LEVEL");
+                } else if app.sim.upgrade_cost(tile).is_some() {
+                    app.particles.banner("NOT ENOUGH SCRAP");
+                }
+            }
+        }
         TouchVerb::Place => {
             if let Some(PaletteEntry::Build(kind)) = app.selected {
-                app.dirty |= app.sim.place(kind, tile).is_ok();
+                match app.sim.place(kind, tile) {
+                    Ok(()) => app.dirty = true,
+                    Err(e) => {
+                        if let Some(msg) = place_error_text(e) {
+                            app.particles.banner(msg);
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+fn place_error_text(e: sim::PlaceError) -> Option<&'static str> {
+    match e {
+        // Off-grid taps land in the letterbox around the map — no banner.
+        sim::PlaceError::OutOfBounds => None,
+        sim::PlaceError::Occupied => Some("OCCUPIED"),
+        sim::PlaceError::NotAffordable => Some("NOT ENOUGH SCRAP"),
+        sim::PlaceError::NotPlaceable => Some("CAN'T BUILD THERE"),
+        sim::PlaceError::WouldBlockPath => Some("WOULD BLOCK THE PATH"),
+    }
+}
+
+/// Repair every damaged structure, most-damaged-first, until the scrap
+/// runs out. Returns (repaired, had_anything_to_repair).
+fn repair_all(app: &mut App) -> (usize, bool) {
+    let g = app.sim.grid();
+    let mut hurt: Vec<(IVec2, f32)> = Vec::new();
+    for y in 0..g.height {
+        for x in 0..g.width {
+            let t = IVec2::new(x, y);
+            if let Some(s) = g.structure(t) {
+                if s.hp < s.max_hp {
+                    hurt.push((t, 1.0 - s.hp / s.max_hp.max(1.0)));
+                }
+            }
+        }
+    }
+    let any = !hurt.is_empty();
+    hurt.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut fixed = 0;
+    for (t, _) in &hurt {
+        // The sim's repair spends scrap per structure; false here means
+        // unaffordable — a cheaper one further down may still fit.
+        if app.sim.repair(*t) {
+            fixed += 1;
+        }
+    }
+    if fixed > 0 {
+        app.dirty = true;
+    }
+    (fixed, any)
 }
 
 /// A press on the attacker map: send the selected squad from an edge tile.
@@ -502,6 +597,16 @@ fn defender_input(app: &mut App, _v: &View) {
     if is_key_pressed(KeyCode::Space) && app.sim.phase() == Phase::Build {
         app.sim.start_wave();
         app.dirty = true;
+    }
+    // A: repair everything damaged, most-damaged-first — the keyboard
+    // twin of the touch bar's FIX ALL.
+    if is_key_pressed(KeyCode::A) {
+        let (fixed, any) = repair_all(app);
+        if fixed > 0 {
+            app.particles.banner(format!("REPAIRED {fixed}"));
+        } else if any {
+            app.particles.banner("NOT ENOUGH SCRAP");
+        }
     }
 }
 
@@ -540,7 +645,7 @@ async fn main() {
             // Taps may arrive as touches, mouse clicks, or — in some
             // mobile WebViews — only via the JS tap queue.
             let mut menu_touch = false;
-            for p in collect_presses(&mut tstate, &mut menu_touch).presses {
+            for p in collect_presses(&mut tstate, &mut menu_touch, false).presses {
                 match ui::mode_select_choice_at(p) {
                     Some('R') => app = Some(App::new_attacker(content.clone(), next_seed())),
                     Some(_) => app = Some(App::new(content.clone(), next_seed())),
@@ -565,9 +670,16 @@ async fn main() {
         // Victory or defeat: ENTER (or any tap in touch UI) wipes the save
         // and returns to mode select. One collect per frame — re-reading
         // touches() here would eat the gesture deltas before handle_input.
+        // An armed verb (a selection, or demolish/repair/upgrade) turns a
+        // held finger into the aim cursor instead of a camera drag.
+        let aim_ok = match a.sim.side() {
+            Side::Defender => a.verb != TouchVerb::Place || a.selected.is_some(),
+            Side::Attacker => a.selected.is_some(),
+        };
         let mut end_touch = a.touch_ui;
-        let frame_input = collect_presses(&mut tstate, &mut end_touch);
+        let frame_input = collect_presses(&mut tstate, &mut end_touch, aim_ok);
         a.touch_ui = end_touch;
+        a.aim = frame_input.aim;
         if matches!(a.sim.phase(), Phase::Lost | Phase::Won)
             && (is_key_pressed(KeyCode::Enter)
                 || (a.touch_ui && !frame_input.presses.is_empty()))

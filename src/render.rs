@@ -4,7 +4,7 @@
 use macroquad::prelude::*;
 use oxidation_sim::{EnemyKind, Grid, IVec2, Side, StructureKind, Terrain, Vec2 as SVec2};
 
-use crate::{App, Cam, PaletteEntry};
+use crate::{App, Cam, PaletteEntry, TouchVerb};
 
 // --- palette ---------------------------------------------------------------
 
@@ -291,6 +291,19 @@ fn draw_structures(g: &Grid, v: &View) {
                 draw_rectangle(p.x + pad, by, w, 2.5, INK);
                 draw_rectangle(p.x + pad, by, w * r, 2.5, lerp_color(RED, GREEN, r));
             }
+            // Critically damaged structures pulse red — at phone tile
+            // sizes the hp bar alone is invisible until it's too late.
+            if s.hp < s.max_hp * 0.35 && s.hp > 0.0 {
+                let pulse = 0.45 + 0.4 * (get_time() * 5.0).sin() as f32;
+                draw_rectangle_lines(
+                    p.x,
+                    p.y,
+                    tp,
+                    tp,
+                    (tp * 0.12).max(1.5),
+                    Color::new(1.0, 0.15, 0.1, pulse),
+                );
+            }
         }
     }
 }
@@ -423,20 +436,69 @@ fn draw_squad_ghost(app: &App, v: &View, kind: EnemyKind, tile: IVec2) {
     draw_circle_lines(c.x, c.y, v.tile_px * 0.45, 2.0, ring);
 }
 
+/// Demolish/repair/upgrade aim: tint the tile by whether the verb would
+/// actually do anything there — the same green/red honesty the build
+/// ghost has.
+fn draw_verb_ghost(app: &App, v: &View, tile: IVec2, verb: TouchVerb) {
+    let s = app.sim.grid().structure(tile);
+    let (ok, edge) = match verb {
+        TouchVerb::Demolish => (s.is_some(), Color::new(0.95, 0.25, 0.15, 1.0)),
+        TouchVerb::Repair => (
+            s.is_some_and(|s| s.hp < s.max_hp),
+            Color::new(0.3, 0.85, 0.9, 1.0),
+        ),
+        TouchVerb::Upgrade => (
+            app.sim
+                .upgrade_cost(tile)
+                .is_some_and(|c| c <= app.sim.scrap()),
+            Color::new(0.9, 0.75, 0.3, 1.0),
+        ),
+        TouchVerb::Place => return,
+    };
+    let p = v.tile_origin(tile);
+    let tp = v.tile_px;
+    let mut fill = edge;
+    fill.a = if ok { 0.30 } else { 0.08 };
+    draw_rectangle(p.x, p.y, tp, tp, fill);
+    let mut line = edge;
+    line.a = if ok { 0.9 } else { 0.3 };
+    draw_rectangle_lines(p.x, p.y, tp, tp, (tp * 0.12).max(1.5), line);
+}
+
 fn draw_ghost(app: &App, v: &View) {
-    let Some(entry) = app.selected else { return };
-    let (mx, my) = mouse_position();
-    if v.in_ui(vec2(mx, my)) {
+    // A held finger aims the armed verb; on desktop the ghost tracks the
+    // mouse cursor instead (skipped in touch UI, where the cursor is a
+    // stale position).
+    let p = app.aim.or_else(|| {
+        if app.touch_ui {
+            None
+        } else {
+            let (mx, my) = mouse_position();
+            Some(vec2(mx, my))
+        }
+    });
+    let Some(p) = p else { return };
+    if v.in_ui(p) {
         return;
     }
-    let g = app.sim.grid();
-    let tile = v.px_to_tile(vec2(mx, my));
-    if !g.contains(tile) {
+    let tile = v.px_to_tile(p);
+    if !app.sim.grid().contains(tile) {
         return;
     }
-    match entry {
-        PaletteEntry::Build(kind) => draw_build_ghost(app, v, kind, tile),
-        PaletteEntry::Squad(kind) => draw_squad_ghost(app, v, kind, tile),
+    match app.sim.side() {
+        Side::Attacker => {
+            if let Some(PaletteEntry::Squad(kind)) = app.selected {
+                draw_squad_ghost(app, v, kind, tile);
+            }
+        }
+        Side::Defender => match app.verb {
+            TouchVerb::Place => {
+                if let Some(PaletteEntry::Build(kind)) = app.selected {
+                    draw_build_ghost(app, v, kind, tile);
+                }
+            }
+            verb => draw_verb_ghost(app, v, tile, verb),
+        },
     }
 }
 

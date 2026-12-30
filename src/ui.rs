@@ -259,7 +259,7 @@ const PANEL_COLS: usize = 4;
 fn panel_button_count(app: &App) -> usize {
     let mut n = 3; // pause, speed, menu
     if app.sim.side() == Side::Defender {
-        n += 4; // build verbs
+        n += 5; // build verbs + FIX ALL
         if app.sim.phase() == Phase::Build {
             n += 1; // WAVE
         }
@@ -381,6 +381,19 @@ fn draw_panel(app: &App, v: &View) {
         ),
     };
     draw_text(&stats, x, y, 17.0, WHITE);
+    // Damaged-structure count in red after the stats — the cue to hit
+    // FIX ALL before corrosion eats through.
+    let damaged = count_damaged(app);
+    if damaged > 0 {
+        let d = measure_text(&stats, None, 17, 1.0);
+        draw_text(
+            &format!("   DMG {damaged}"),
+            x + d.width,
+            y,
+            17.0,
+            Color::new(1.0, 0.3, 0.2, 1.0),
+        );
+    }
     y += 20.0;
 
     // Next-wave preview on its own line so it can't collide with the stats.
@@ -497,7 +510,7 @@ fn draw_phase_banner(app: &App, v: &View) {
     }
     let mut msg = match app.sim.side() {
         Side::Defender => match app.sim.phase() {
-            Phase::Build if app.touch_ui => "BUILD PHASE - tap WAVE when ready".to_string(),
+            Phase::Build if app.touch_ui => "BUILD PHASE - drag to aim, tap WAVE".to_string(),
             Phase::Build => "BUILD PHASE - SPACE to start wave".to_string(),
             Phase::Combat => format!("WAVE {} IN PROGRESS", app.sim.wave()),
             _ => return,
@@ -689,6 +702,7 @@ pub enum TouchAction {
     StartWave,
     Pause,
     Speed,
+    RepairAll,
     Quit,
 }
 
@@ -717,6 +731,7 @@ fn touch_actions(app: &App) -> Vec<(TouchAction, String, bool, f32)> {
                 w,
             ));
         }
+        out.push((TouchAction::RepairAll, "FIX ALL".into(), false, 84.0));
         if app.sim.phase() == Phase::Build {
             out.push((TouchAction::StartWave, "WAVE".into(), false, 70.0));
         }
@@ -859,12 +874,52 @@ pub fn mode_select_choice_at(p: Vec2) -> Option<char> {
         .map(|b| b.code)
 }
 
+/// Structures with any damage — drives the DMG counter.
+fn count_damaged(app: &App) -> usize {
+    let g = app.sim.grid();
+    let mut n = 0;
+    for y in 0..g.height {
+        for x in 0..g.width {
+            if let Some(s) = g.structure(oxidation_sim::IVec2::new(x, y)) {
+                if s.hp < s.max_hp {
+                    n += 1;
+                }
+            }
+        }
+    }
+    n
+}
+
+/// Tap target that resets the camera to the fit view — top-right of the
+/// map region, drawn only while zoomed.
+pub fn zoom_chip_rect(v: &View) -> Rect {
+    Rect::new(v.sidebar_x - 56.0, 10.0, 48.0, 32.0)
+}
+
+fn draw_zoom_chip(app: &App, v: &View) {
+    if app.cam.zoom <= 1.02 {
+        return;
+    }
+    let r = zoom_chip_rect(v);
+    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.0, 0.0, 0.0, 0.6));
+    draw_rectangle_lines(r.x, r.y, r.w, r.h, 1.5, EDGE);
+    let d = measure_text("FIT", None, 16, 1.0);
+    draw_text(
+        "FIT",
+        r.x + (r.w - d.width) * 0.5,
+        r.y + 21.5,
+        16.0,
+        WHITE,
+    );
+}
+
 pub fn draw(app: &App, v: &View) {
     if v.portrait {
         draw_panel(app, v);
     } else {
         draw_sidebar(app, v);
     }
+    draw_zoom_chip(app, v);
     draw_phase_banner(app, v);
     if app.touch_ui && !matches!(app.sim.phase(), Phase::Lost | Phase::Won) {
         draw_touch_bar(app, v);

@@ -38,10 +38,21 @@ Rust tower-defense where the enemy is corrosion itself. Workspace:
   and maps SimEvents to throttled `play_sound` calls.
 - Keys: P pause, G speed 1x/2x/3x, K debug-drops a 200-mite stress swarm.
 - Touch: first `touches()` event flips `App::touch_ui` — the palette
-  becomes tappable cards, an on-screen verb bar (BUILD/DEMOL/REPAIR/UPGR/
-  WAVE/II/speed/MENU via `ui::touch_buttons`/`touch_action_at`),
-  tap-to-continue overlays, and `app.verb` selects the tap verb (keyboard
-  X/R/E chords still override).
+  becomes tappable cards, verb buttons live in the bottom panel
+  (BUILD/DEMOL/REPAIR/UPGR then FIX ALL/WAVE/II/speed/MENU via
+  `ui::touch_buttons`/`touch_action_at`), tap-to-continue overlays, and
+  `app.verb` selects the tap verb (keyboard X/R/E chords still override).
+  FIX ALL (`TouchAction::FixAll`) repairs every damaged structure,
+  most-damaged-first, until scrap runs out.
+- Aim mode: while a build/verb selection is armed in touch UI, a
+  single-finger drag on the map drives an aim cursor with a live ghost
+  (green/red validity, range ring for towers) instead of panning, and the
+  release applies at that tile — panning is then two-finger only. With no
+  verb armed, one finger pans as before. `FrameInput` carries the aim
+  state; the ghost offset math lives in `draw_build_ghost`/`draw_verb_ghost`.
+- HUD extras: `DMG n` count of damaged structures in the stats line;
+  structures under 35% integrity flash a red outline; a FIT chip in the
+  map's top-right (zoomed-in only) resets the camera on tap.
 - Layout: portrait screens (`sh > sw`) drop the right sidebar — the map
   fills the width and a bottom panel holds stats/verbs/palette
   (`ui::panel_height` feeds `View::new`; portrait maps are width-bound, so

@@ -27,7 +27,12 @@
         canvas {
             display: block;
             width: 100%;
-            height: 100%;
+            /* Keep the bottom panel clear of the home-indicator/nav-bar
+               area and the top clear of the notch on modern phones.
+               env() is 0 where there are no insets (desktop, most
+               WebViews), so this is a no-op there. */
+            height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+            margin-top: env(safe-area-inset-top, 0px);
             touch-action: none;
         }
     </style>
